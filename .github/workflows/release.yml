@@ -27,13 +27,15 @@ jobs:
         run: |
           VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           TAG="v${VERSION}"
-          RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq "[.[] | select(.tag_name == \"${TAG}\")][0].id // empty")"
+          RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq "[.[] | select(.tag_name == \"${TAG}\" or .name == \"Leitor ${TAG}\")][0].id // empty")"
           if [ -z "$RELEASE_ID" ]; then
-            gh release create "$TAG" \
-              --draft \
-              --title "Leitor ${TAG}" \
-              --notes "Instaladores desktop (Windows, macOS, Linux) e Android (.apk) gerados automaticamente via GitHub Actions. Veja o README para detalhes."
-            RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq "[.[] | select(.tag_name == \"${TAG}\")][0].id // empty")"
+            RELEASE_ID="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${TAG}" \
+              -f name="Leitor ${TAG}" \
+              -f body="Instaladores desktop (Windows, macOS, Linux) e Android (.apk) gerados automaticamente via GitHub Actions. Veja o README para detalhes." \
+              -F draft=true \
+              -F prerelease=false \
+              --jq .id)"
           fi
           if [ -z "$RELEASE_ID" ]; then
             echo "::error::Não foi possível obter o ID da release para ${TAG}."
@@ -207,4 +209,17 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ needs.prepare-release.outputs.tag_name }}" "${{ steps.sign.outputs.apk_path }}" --clobber
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          APK_PATH: ${{ steps.sign.outputs.apk_path }}
+        run: |
+          ASSET_NAME="$(basename "$APK_PATH")"
+          EXISTING_ASSET_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" --jq "[.[] | select(.name == \"${ASSET_NAME}\")][0].id // empty")"
+          if [ -n "$EXISTING_ASSET_ID" ]; then
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${EXISTING_ASSET_ID}"
+          fi
+          curl --fail-with-body -sSL -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@${APK_PATH}" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${ASSET_NAME}" > /dev/null
