@@ -1,0 +1,93 @@
+import type { ThemePalette } from '@/styles/themes';
+import type { ReaderPreferences } from '@/types/domain';
+
+function fontStackFor(family: ReaderPreferences['fontFamily']): string {
+  switch (family) {
+    case 'literata':
+      return "'LiterataEmbedded', 'Literata Variable', 'Literata', Georgia, serif";
+    case 'inter':
+      return "'InterEmbedded', 'Inter Variable', 'Inter', system-ui, sans-serif";
+    case 'georgia':
+      return 'Georgia, "Times New Roman", serif';
+    case 'system':
+      return 'system-ui, -apple-system, sans-serif';
+  }
+}
+
+export function marginPxFor(size: ReaderPreferences['marginSize']): number {
+  switch (size) {
+    case 'small':
+      return 20;
+    case 'medium':
+      return 48;
+    case 'large':
+      return 84;
+  }
+}
+
+/**
+ * Gera a folha de estilo CSS injetada nos capítulos do `<foliate-view>` (EPUB/MOBI/AZW3/FB2/TXT),
+ * garantindo fontes embutidas 100% offline, tema ativo e preferências tipográficas.
+ */
+export function buildReflowCss(
+  palette: ThemePalette,
+  prefs: ReaderPreferences,
+  origin = typeof window !== 'undefined' ? window.location.origin : '',
+): string {
+  const fontFaceRules = origin
+    ? `
+@font-face {
+  font-family: 'LiterataEmbedded';
+  src: url('${origin}/fonts/literata-latin-wght-normal.woff2') format('woff2');
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'LiterataEmbedded';
+  src: url('${origin}/fonts/literata-latin-wght-italic.woff2') format('woff2');
+  font-weight: 200 900;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'InterEmbedded';
+  src: url('${origin}/fonts/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+`
+    : '';
+
+  const stack = fontStackFor(prefs.fontFamily);
+  const pad = marginPxFor(prefs.marginSize);
+
+  return `
+${fontFaceRules}
+html, body {
+  background: ${palette.bg} !important;
+  color: ${palette.text} !important;
+  font-family: ${stack} !important;
+  font-size: ${prefs.fontSizePx}px !important;
+  line-height: ${prefs.lineHeight} !important;
+  text-align: ${prefs.textAlign} !important;
+}
+body {
+  padding-inline: ${pad}px !important;
+}
+p, li, blockquote, dd, dt {
+  font-family: inherit !important;
+  color: inherit !important;
+  line-height: ${prefs.lineHeight} !important;
+  text-align: ${prefs.textAlign} !important;
+}
+a {
+  color: ${palette.accentText} !important;
+}
+img, svg {
+  max-width: 100% !important;
+  height: auto !important;
+}
+`;
+}

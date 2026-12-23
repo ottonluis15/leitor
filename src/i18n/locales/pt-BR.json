@@ -1,0 +1,68 @@
+{
+  "app": {
+    "title": "Leitor",
+    "subtitle": "Livros, HQs e Mangás",
+    "phaseBadge": "Fase 1 · Biblioteca Offline"
+  },
+  "nav": {
+    "home": "Início",
+    "library": "Biblioteca",
+    "favorites": "Favoritos",
+    "collections": "Coleções",
+    "annotations": "Anotações",
+    "settings": "Ajustes",
+    "import": "Importar",
+    "collapseSidebar": "Recolher barra lateral",
+    "expandSidebar": "Expandir barra lateral",
+    "searchPlaceholder": "Buscar títulos, autores ou séries..."
+  },
+  "themes": {
+    "label": "Tema",
+    "light": "Branco",
+    "cream": "Creme",
+    "dark": "Escuro",
+    "oled": "Preto (OLED)",
+    "custom": "Personalizado",
+    "bgColor": "Fundo",
+    "textColor": "Texto",
+    "accentColor": "Destaque",
+    "wcagPass": "Contraste WCAG AA aprovado ({ratio}:1)",
+    "wcagFail": "Contraste abaixo de WCAG AA ({ratio}:1 — mínimo 4,5:1)"
+  },
+  "media": {
+    "all": "Todos",
+    "book": "Livros",
+    "comic": "HQs",
+    "manga": "Mangás",
+    "singleBook": "Livro",
+    "singleComic": "HQ",
+    "singleManga": "Mangá"
+  },
+  "status": {
+    "all": "Todos",
+    "unread": "Não lidos",
+    "reading": "Lendo",
+    "finished": "Lidos"
+  },
+  "sort": {
+    "label": "Ordenar",
+    "recent": "Recentes",
+    "added": "Adicionados",
+    "title": "Título",
+    "author": "Autor",
+    "progress": "Progresso"
+  },
+  "tabs": {
+    "folders": "PoC 1 · Pastas",
+    "epub": "PoC 2 · EPUB Seguro",
+    "anchor": "PoC 3 · Virada & Âncoras",
+    "media": "PoC 4 · PDF & HQ"
+  },
+  "diagnostics": {
+    "os": "Sistema",
+    "schema": "Schema SQLite",
+    "journal": "Modo",
+    "strategy": "Estratégia de pastas",
+    "cache": "Cache LRU"
+  }
+}

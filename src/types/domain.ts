@@ -1,0 +1,389 @@
+export type BookFormat =
+  | 'epub'
+  | 'pdf'
+  | 'mobi'
+  | 'azw3'
+  | 'fb2'
+  | 'txt'
+  | 'cbz'
+  | 'cbr'
+  | 'cb7';
+
+export type MediaType = 'book' | 'comic' | 'manga';
+export type LayoutType = 'reflowable' | 'fixed' | 'comic';
+export type ReadStatus = 'unread' | 'reading' | 'finished';
+export type LibrarySortBy = 'recent' | 'added' | 'title' | 'author' | 'progress';
+export type SortDir = 'asc' | 'desc';
+export type LibraryViewMode = 'grid' | 'list';
+export type CoverSize = 'thumb' | 'detail';
+
+export interface WatchedFolderRecord {
+  id: string;
+  displayName: string;
+  platformUri: string;
+  hasBookmark: boolean;
+  includeSubdirs: boolean;
+  lastScannedAt: number | null;
+  status: 'ok' | 'permission_lost' | 'missing';
+  createdAt: number;
+  bookCount: number;
+}
+
+export interface FolderEntry {
+  uri: string;
+  fileName: string;
+  extension: string;
+  size: number;
+  modifiedAt: number | null;
+  supported: boolean;
+}
+
+export interface FolderScanResult {
+  folder: WatchedFolderRecord;
+  totalFiles: number;
+  supportedFiles: number;
+  sampleEntries: FolderEntry[];
+  elapsedMs: number;
+}
+
+export interface BookSourceRecord {
+  id: string;
+  title: string;
+  format: BookFormat;
+  mediaType: MediaType;
+  layoutType: LayoutType;
+  sourceUri: string;
+  fileName: string;
+  fileSize: number;
+  contentHash: string;
+  coverHash: string | null;
+  isInternalCopy: boolean;
+}
+
+export interface BookItem {
+  id: string;
+  title: string;
+  author: string | null;
+  series: string | null;
+  seriesIndex: number | null;
+  publisher: string | null;
+  language: string | null;
+  description: string | null;
+  isbn: string | null;
+  publishedYear: number | null;
+  format: BookFormat;
+  mediaType: MediaType;
+  layoutType: LayoutType;
+  fileName: string;
+  fileSize: number;
+  fileStatus: 'available' | 'missing' | 'drm_unsupported' | 'corrupted';
+  sourceUri: string;
+  isInternalCopy: boolean;
+  coverHash: string | null;
+  coverRatio: number | null;
+  pageCount: number | null;
+  isFavorite: boolean;
+  readStatus: ReadStatus;
+  progressPct: number;
+  addedAt: number;
+  lastOpenedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface LibraryQuery {
+  search?: string;
+  mediaType?: MediaType;
+  readStatus?: ReadStatus;
+  onlyFavorites?: boolean;
+  collectionId?: string;
+  sortBy?: LibrarySortBy;
+  sortDir?: SortDir;
+  limit?: number;
+  offset?: number;
+}
+
+export interface LibraryPage {
+  items: BookItem[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface HomeSummary {
+  continueReading: BookItem[];
+  recentlyAdded: BookItem[];
+  favorites: BookItem[];
+  totalCount: number;
+}
+
+export interface CollectionWithCount {
+  id: string;
+  name: string;
+  description: string | null;
+  colorToken: string | null;
+  sortOrder: number;
+  bookCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ImportRunRecord {
+  id: string;
+  startedAt: number;
+  finishedAt: number | null;
+  sourceLabel: string;
+  addedCount: number;
+  skippedCount: number;
+  errorCount: number;
+}
+
+export interface ImportItemRecord {
+  id: string;
+  runId: string;
+  fileName: string;
+  sourceUri: string;
+  outcome: 'added' | 'duplicate' | 'unsupported' | 'drm' | 'error';
+  reasonCode: string | null;
+  detailMessage: string | null;
+  bookId: string | null;
+  createdAt: number;
+}
+
+export interface ImportProgressEvent {
+  runId: string;
+  current: number;
+  total: number;
+  currentFile: string;
+  added: number;
+  skipped: number;
+  errors: number;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface ImportSummary {
+  runId: string;
+  sourceLabel: string;
+  added: number;
+  skipped: number;
+  errors: number;
+  missingMarked: number;
+  cancelled: boolean;
+  folder: WatchedFolderRecord | null;
+}
+
+export interface CustomThemeColors {
+  bg: string;
+  text: string;
+  accent: string;
+}
+
+export type ReaderFlowMode = 'paginated' | 'scrolled';
+export type ReaderFontFamily = 'literata' | 'inter' | 'georgia' | 'system';
+export type ReaderMarginSize = 'small' | 'medium' | 'large';
+export type ReaderTextAlign = 'left' | 'justify';
+export type ComicFitMode = 'height' | 'width' | 'original';
+
+export interface ReaderPreferences {
+  flowMode: ReaderFlowMode;
+  pageTurnAnimation: boolean;
+  fontFamily: ReaderFontFamily;
+  fontSizePx: number;
+  lineHeight: number;
+  marginSize: ReaderMarginSize;
+  textAlign: ReaderTextAlign;
+  defaultMangaRtl: boolean;
+}
+
+export interface PerBookReaderPrefs {
+  rtl?: boolean;
+  doublePage?: boolean;
+  fitMode?: ComicFitMode;
+  zoom?: number;
+  flowMode?: ReaderFlowMode;
+}
+
+export interface AppSettings {
+  onboardingCompleted: boolean;
+  themeId: 'light' | 'cream' | 'dark' | 'oled' | 'custom';
+  customTheme: CustomThemeColors;
+  locale: 'pt-BR';
+  libraryViewMode: LibraryViewMode;
+  sidebarCollapsed: boolean;
+  readerPrefs: ReaderPreferences;
+}
+
+export interface ReadingProgressRecord {
+  bookId: string;
+  locatorType: 'cfi' | 'pdf_page' | 'comic_page' | 'txt_offset';
+  locatorValue: string;
+  chapterTitle: string | null;
+  currentPage: number | null;
+  totalPages: number | null;
+  percentage: number;
+  readingTimeSec: number;
+  updatedAt: number;
+}
+
+export interface SaveReadingProgressInput {
+  bookId: string;
+  locatorType: 'cfi' | 'pdf_page' | 'comic_page' | 'txt_offset';
+  locatorValue: string;
+  chapterTitle: string | null;
+  currentPage: number | null;
+  totalPages: number | null;
+  percentage: number;
+  addReadingSeconds?: number;
+}
+
+export interface BookmarkRecord {
+  id: string;
+  bookId: string;
+  locatorType: string;
+  locatorValue: string;
+  label: string | null;
+  excerpt: string | null;
+  pageNumber: number | null;
+  percentage: number | null;
+  createdAt: number;
+}
+
+export interface AddBookmarkInput {
+  bookId: string;
+  locatorType: string;
+  locatorValue: string;
+  label: string | null;
+  excerpt: string | null;
+  pageNumber: number | null;
+  percentage: number | null;
+}
+
+export interface BookReviewRecord {
+  bookId: string;
+  rating: number | null;
+  reviewText: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BookDetails {
+  book: BookItem;
+  review: BookReviewRecord | null;
+  progress: ReadingProgressRecord | null;
+  bookmarks: BookmarkRecord[];
+  annotationsCount: number;
+  collectionIds: string[];
+}
+
+export interface TxtChapter {
+  title: string;
+  paragraphs: string[];
+}
+
+export interface TxtDocument {
+  encoding: string;
+  chapters: TxtChapter[];
+}
+
+export type AnnotationKind = 'highlight' | 'note' | 'drawing';
+export type HighlightColorId = 'amber' | 'sage' | 'sky' | 'rose' | 'lavender';
+
+export interface AnnotationItem {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  bookAuthor: string | null;
+  bookFormat: BookFormat;
+  kind: AnnotationKind;
+  color: string;
+  locatorType: string;
+  locatorValue: string;
+  quoteExact: string | null;
+  quotePrefix: string | null;
+  quoteSuffix: string | null;
+  noteText: string | null;
+  drawingJson: string | null;
+  chapterTitle: string | null;
+  pageNumber: number | null;
+  percentage: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AnnotationQuery {
+  bookId?: string;
+  kind?: AnnotationKind;
+  color?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateAnnotationInput {
+  bookId: string;
+  kind: AnnotationKind;
+  color: string;
+  locatorType: string;
+  locatorValue: string;
+  quoteExact?: string | null;
+  quotePrefix?: string | null;
+  quoteSuffix?: string | null;
+  noteText?: string | null;
+  drawingJson?: string | null;
+  chapterTitle?: string | null;
+  pageNumber?: number | null;
+  percentage?: number | null;
+}
+
+export interface UpdateAnnotationInput {
+  id: string;
+  color?: string;
+  noteText?: string | null;
+  drawingJson?: string | null;
+}
+
+export interface ComicInfo {
+  title: string | null;
+  series: string | null;
+  number: string | null;
+  writer: string | null;
+  isManga: boolean;
+}
+
+export interface ComicMetadata {
+  format: string;
+  pageCount: number;
+  pageNames: string[];
+  info: ComicInfo | null;
+}
+
+export interface RegisteredBookResult {
+  book: BookSourceRecord;
+  wasDuplicate: boolean;
+  comicMetadata: ComicMetadata | null;
+}
+
+export interface SystemDiagnostics {
+  os: string;
+  schemaVersion: number;
+  journalMode: string;
+  cacheDir: string;
+  cacheBytes: number;
+  persistentFolderStrategy: string;
+}
+
+export interface BackupExportSummary {
+  outputPath: string;
+  sizeBytes: number;
+  booksCount: number;
+  annotationsCount: number;
+  coversCount: number;
+}
+
+export interface BackupRestoreSummary {
+  booksCount: number;
+  annotationsCount: number;
+  coversRestored: number;
+  missingBooksCount: number;
+  schemaVersion: number;
+}

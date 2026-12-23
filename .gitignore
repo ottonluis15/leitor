@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+.pnp/
+
+# Build outputs
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local caches & temporary files
+*.log
+.DS_Store
+Thumbs.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/

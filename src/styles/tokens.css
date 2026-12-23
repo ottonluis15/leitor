@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+:root {
+  /* Tipografia */
+  --font-ui: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-reading: 'Literata Variable', 'Literata', Georgia, serif;
+
+  /* Espaçamento (múltiplos de 8) */
+  --space-0-5: 4px;
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-5: 40px;
+  --space-6: 48px;
+
+  /* Raios (8 a 12 px) */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+
+  /* Transições (150 a 250 ms) */
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
+  --duration-slow: 250ms;
+  --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Alvo mínimo de toque */
+  --touch-min: 44px;
+
+  /* Tema padrão (Branco) — sobrescrito dinamicamente via data-theme / CSS vars */
+  --bg: #ffffff;
+  --bg-elevated: #f7f7f6;
+  --bg-subtle: #efeeec;
+  --text: #1a1a1a;
+  --text-muted: #595959;
+  --border: #e0dfdc;
+  --accent: #c2683c;
+  --accent-text: #a34e24;
+  --accent-solid: #a85127;
+  --on-accent: #ffffff;
+  --danger: #b42318;
+  --success: #067647;
+  --warning: #9a5b13;
+  --focus-ring: #a34e24;
+}
+
+@theme inline {
+  --font-sans: var(--font-ui);
+  --font-serif: var(--font-reading);
+  --color-bg: var(--bg);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-accent-solid: var(--accent-solid);
+  --color-on-accent: var(--on-accent);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-ui);
+  background-color: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  transition: background-color var(--duration-base) var(--ease-calm),
+    color var(--duration-base) var(--ease-calm);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.touch-target {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Animação 2.5D de virada de página (PoC 3) */
+.page-turn-stage {
+  perspective: 1400px;
+}
+
+.page-turn-leaf-next {
+  transform-origin: left center;
+  animation: leitor-flip-next var(--duration-slow) var(--ease-calm) both;
+}
+
+.page-turn-leaf-prev {
+  transform-origin: right center;
+  animation: leitor-flip-prev var(--duration-slow) var(--ease-calm) both;
+}
+
+@keyframes leitor-flip-next {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 1;
+    filter: brightness(1);
+    visibility: visible;
+  }
+  99% {
+    opacity: 0.1;
+    visibility: visible;
+  }
+  100% {
+    transform: rotateY(-88deg);
+    opacity: 0;
+    filter: brightness(0.82);
+    visibility: hidden;
+  }
+}
+
+@keyframes leitor-flip-prev {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 1;
+    filter: brightness(1);
+    visibility: visible;
+  }
+  99% {
+    opacity: 0.1;
+    visibility: visible;
+  }
+  100% {
+    transform: rotateY(88deg);
+    opacity: 0;
+    filter: brightness(0.82);
+    visibility: hidden;
+  }
+}
