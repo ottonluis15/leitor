@@ -3,7 +3,7 @@
 //! Garante acesso persistente a pastas selecionadas pelo usuário no Android 10+ (API 29+).
 
 use tauri::AppHandle;
-use tauri_plugin_android_fs::{AndroidFsExt, Entry, FileAccessMode, FileUri, PersistableAccessMode};
+use tauri_plugin_android_fs::{AndroidFsExt, Entry, FileAccessMode, FsUri};
 
 use super::{is_supported_extension, FolderEntry, PlatformStorage, ReadSeek, StorageError};
 
@@ -18,18 +18,19 @@ impl AndroidSafStorage {
 
     /// Solicita permissão persistente de leitura para um Tree URI selecionado pelo usuário.
     pub fn persist_folder_uri(&self, tree_uri: &str) -> Result<(), StorageError> {
-        let uri: FileUri = serde_json::from_str(tree_uri)
+        let uri: FsUri = serde_json::from_str(tree_uri)
             .map_err(|e| StorageError::PermissionLost(format!("URI SAF inválido: {e}")))?;
         self.app
             .android_fs()
-            .take_persistable_uri_permission(&uri, PersistableAccessMode::Read)
+            .picker()
+            .persist_uri_permission(&uri)
             .map_err(|e| StorageError::PermissionLost(e.to_string()))?;
         Ok(())
     }
 
     fn walk_dir_uri(
         &self,
-        uri: &FileUri,
+        uri: &FsUri,
         include_subdirs: bool,
         out: &mut Vec<FolderEntry>,
     ) -> Result<(), StorageError> {
@@ -73,7 +74,7 @@ impl PlatformStorage for AndroidSafStorage {
         _bookmark_blob: Option<&[u8]>,
         include_subdirs: bool,
     ) -> Result<Vec<FolderEntry>, StorageError> {
-        let uri: FileUri = serde_json::from_str(folder_uri)
+        let uri: FsUri = serde_json::from_str(folder_uri)
             .map_err(|e| StorageError::PermissionLost(format!("URI SAF inválido: {e}")))?;
         let mut results = Vec::new();
         self.walk_dir_uri(&uri, include_subdirs, &mut results)?;
@@ -85,7 +86,7 @@ impl PlatformStorage for AndroidSafStorage {
         source_uri: &str,
         _bookmark_blob: Option<&[u8]>,
     ) -> Result<Box<dyn ReadSeek>, StorageError> {
-        let uri: FileUri = serde_json::from_str(source_uri)
+        let uri: FsUri = serde_json::from_str(source_uri)
             .map_err(|e| StorageError::PermissionLost(format!("URI SAF inválido: {e}")))?;
         let file = self
             .app
@@ -100,7 +101,7 @@ impl PlatformStorage for AndroidSafStorage {
         folder_uri: &str,
         _bookmark_blob: Option<&[u8]>,
     ) -> Result<(), StorageError> {
-        let uri: FileUri = serde_json::from_str(folder_uri)
+        let uri: FsUri = serde_json::from_str(folder_uri)
             .map_err(|e| StorageError::PermissionLost(format!("URI SAF inválido: {e}")))?;
         let _ = self
             .app
