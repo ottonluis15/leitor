@@ -10,7 +10,41 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or reuse draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          TAG="v${VERSION}"
+          RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq "[.[] | select(.tag_name == \"${TAG}\")][0].id // empty")"
+          if [ -z "$RELEASE_ID" ]; then
+            gh release create "$TAG" \
+              --draft \
+              --title "Leitor ${TAG}" \
+              --notes "Instaladores desktop (Windows, macOS, Linux) e Android (.apk) gerados automaticamente via GitHub Actions. Veja o README para detalhes."
+            RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq "[.[] | select(.tag_name == \"${TAG}\")][0].id // empty")"
+          fi
+          if [ -z "$RELEASE_ID" ]; then
+            echo "::error::Não foi possível obter o ID da release para ${TAG}."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
   build-desktop:
+    needs: prepare-release
     strategy:
       fail-fast: false
       matrix:
@@ -53,19 +87,124 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build and publish GitHub Release
+      - name: Build and attach desktop installers
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: 'Leitor v__VERSION__'
-          releaseBody: 'Instaladores desktop gerados automaticamente via GitHub Actions. Veja o README para detalhes.'
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: ${{ matrix.args }}
 
-# Nota para Android (.apk via GitHub Releases):
-# Quando a keystore Android estiver configurada em secrets do repositório,
-# execute `npx tauri android build` (após `npx tauri android init`) em um runner
-# ubuntu-latest com Android SDK/NDK instalado.
+  build-android:
+    needs: prepare-release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and build tools
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" "build-tools;35.0.0" "platforms;android-35"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "${ANDROID_HOME}/build-tools/35.0.0" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Android project
+        run: npx tauri android init --ci
+
+      - name: Build Android APK (arm64)
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Align and sign APK
+        id: sign
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*-release-unsigned.apk' | head -n 1)"
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "::error::APK release não encontrado em src-tauri/gen/android/app/build/outputs/apk."
+            exit 1
+          fi
+          ALIGNED_APK="${RUNNER_TEMP}/leitor-aligned.apk"
+          zipalign -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+
+          KEYSTORE_PATH="${RUNNER_TEMP}/leitor-release.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            SIGNED_APK="${RUNNER_TEMP}/Leitor_v${VERSION}_android-arm64.apk"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            apksigner sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+          else
+            echo "::warning::Secrets de assinatura Android ausentes; gerando APK assinado com chave temporária de teste."
+            SIGNED_APK="${RUNNER_TEMP}/Leitor_v${VERSION}_android-unsigned-test.apk"
+            TEST_PASS="leitor-temp-test"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -storepass "$TEST_PASS" \
+              -keypass "$TEST_PASS" \
+              -alias leitor-test \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 30 \
+              -dname "CN=Leitor Test, O=Leitor, C=BR"
+            apksigner sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias leitor-test \
+              --ks-pass "pass:${TEST_PASS}" \
+              --key-pass "pass:${TEST_PASS}" \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+          fi
+
+          apksigner verify "$SIGNED_APK"
+          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+          echo "apk_path=${SIGNED_APK}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: leitor-android-apk
+          path: ${{ steps.sign.outputs.apk_path }}
+
+      - name: Attach APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ needs.prepare-release.outputs.tag_name }}" "${{ steps.sign.outputs.apk_path }}" --clobber

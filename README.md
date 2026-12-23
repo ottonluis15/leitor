@@ -94,7 +94,7 @@ Na tela **Ajustes → Backup e Restauração**, é possível exportar e restaura
 > **Aviso importante:** os **arquivos originais das obras** (`EPUB`, `PDF`, `MOBI`, `AZW3`, `FB2`, `TXT`, `CBZ`, `CBR`, `CB7`) **não são incluídos no backup** e devem ser mantidos separadamente. Caso os caminhos mudem em outro dispositivo, utilize o botão **Relocalizar arquivo...** na tela de detalhes da obra.
 
 ## Distribuição via GitHub Releases
-O workflow [`.github/workflows/release.yml`](./.github/workflows/release.yml) gera instaladores desktop (Windows, macOS universal e Linux) automaticamente ao publicar uma tag `v*` ou por execução manual (`workflow_dispatch`). Para Android (`.apk`), execute `npx tauri android init` e `npx tauri android build` em um ambiente com Android SDK/NDK e keystore configurada.
+O workflow [`.github/workflows/release.yml`](./.github/workflows/release.yml) gera instaladores desktop (Windows, macOS universal e Linux) e o **`.apk` Android** (`arm64`) automaticamente na mesma release ao publicar uma tag `v*` ou por execução manual (`workflow_dispatch`). Para assinatura definitiva do `.apk` (permitindo atualizar por cima mantendo dados locais), configure os 4 secrets no repositório: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD` (caso ausentes, o workflow gera uma assinatura temporária apenas para teste).
 
 ## Estrutura de alto nível
 - `vendor/foliate-js/` — `foliate-js` (MIT) fixado no commit `78914aef4466eb960965702401634c2cb348e9b1`.
