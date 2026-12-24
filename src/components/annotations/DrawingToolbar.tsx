@@ -9,29 +9,50 @@ import {
   Undo2,
 } from 'lucide-react';
 import { HIGHLIGHT_COLORS } from '@/styles/highlightColors';
+import type { StabilizerLevel } from './strokeSmoothing';
 
 export type DrawingTool = 'pen' | 'highlighter' | 'eraser';
 
 interface DrawingToolbarProps {
   tool: DrawingTool;
   color: string;
+  widthScale: number;
+  stabilizer: StabilizerLevel;
   canUndo: boolean;
   canRedo: boolean;
   onToolChange: (tool: DrawingTool) => void;
   onColorChange: (color: string) => void;
+  onWidthScaleChange: (scale: number) => void;
+  onStabilizerChange: (level: StabilizerLevel) => void;
   onUndo: () => void;
   onRedo: () => void;
   onDone: () => void;
 }
 
+const WIDTH_PRESETS = [
+  { scale: 0.65, label: 'Fino', dotPx: 6 },
+  { scale: 1.0, label: 'Médio', dotPx: 10 },
+  { scale: 1.65, label: 'Grosso', dotPx: 15 },
+];
+
+const STABILIZER_OPTIONS: Array<{ id: StabilizerLevel; label: string }> = [
+  { id: 'off', label: 'Livre' },
+  { id: 'smooth', label: 'Suave' },
+  { id: 'strong', label: 'Forte' },
+];
+
 /** Barra flutuante e móvel (arrastável), visível apenas no modo de desenho livre. */
 export function DrawingToolbar({
   tool,
   color,
+  widthScale,
+  stabilizer,
   canUndo,
   canRedo,
   onToolChange,
   onColorChange,
+  onWidthScaleChange,
+  onStabilizerChange,
   onUndo,
   onRedo,
   onDone,
@@ -57,13 +78,15 @@ export function DrawingToolbar({
   const handleDragMove = (e: PointerEvent<HTMLButtonElement>) => {
     const origin = dragOrigin.current;
     if (!origin) return;
+    const width = barRef.current?.offsetWidth ?? 320;
+    const height = barRef.current?.offsetHeight ?? 56;
     const nextX = Math.max(
       8,
-      Math.min(window.innerWidth - 320, origin.baseX + (e.clientX - origin.startX)),
+      Math.min(Math.max(8, window.innerWidth - width - 8), origin.baseX + (e.clientX - origin.startX)),
     );
     const nextY = Math.max(
       8,
-      Math.min(window.innerHeight - 64, origin.baseY + (e.clientY - origin.startY)),
+      Math.min(Math.max(8, window.innerHeight - height - 8), origin.baseY + (e.clientY - origin.startY)),
     );
     setPos({ x: nextX, y: nextY });
   };
@@ -82,8 +105,10 @@ export function DrawingToolbar({
       role="toolbar"
       aria-label="Ferramentas de desenho livre"
       style={positionStyle}
-      className={`fixed z-50 flex flex-wrap items-center gap-1 rounded-[var(--radius-lg)] border border-border bg-bg-elevated/95 p-1.5 shadow-xl backdrop-blur ${
-        pos ? '' : 'bottom-24 left-1/2 -translate-x-1/2'
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={`fixed z-50 flex max-w-[calc(100vw-16px)] flex-wrap items-center justify-center gap-1 rounded-[var(--radius-lg)] border border-border bg-bg-elevated/95 p-1.5 shadow-xl backdrop-blur ${
+        pos ? '' : 'bottom-16 left-1/2 -translate-x-1/2'
       }`}
     >
       <button
@@ -138,7 +163,7 @@ export function DrawingToolbar({
         <Eraser className="h-4 w-4" aria-hidden="true" />
       </button>
 
-      <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+      <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
 
       <div className="flex items-center gap-1" role="group" aria-label="Cor do traço">
         {HIGHLIGHT_COLORS.map((c) => (
@@ -156,7 +181,52 @@ export function DrawingToolbar({
         ))}
       </div>
 
-      <span className="mx-1 h-5 w-px bg-border" aria-hidden="true" />
+      <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+
+      <div className="flex items-center gap-0.5" role="group" aria-label="Espessura do traço">
+        {WIDTH_PRESETS.map((preset) => {
+          const active = Math.abs(widthScale - preset.scale) < 0.05;
+          return (
+            <button
+              key={preset.label}
+              type="button"
+              aria-label={`Espessura ${preset.label}`}
+              aria-pressed={active}
+              title={`Espessura ${preset.label}`}
+              onClick={() => onWidthScaleChange(preset.scale)}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] ${
+                active ? 'bg-bg-subtle ring-1 ring-inset ring-accent/50' : 'hover:bg-bg-subtle'
+              }`}
+            >
+              <span
+                className="rounded-full bg-text"
+                style={{ width: `${preset.dotPx}px`, height: `${preset.dotPx}px` }}
+              />
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center gap-0.5" role="group" aria-label="Estabilização do traço">
+        {STABILIZER_OPTIONS.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            aria-pressed={stabilizer === opt.id}
+            title={`Estabilizador: ${opt.label}`}
+            onClick={() => onStabilizerChange(opt.id)}
+            className={`rounded-[var(--radius-sm)] px-2 py-1 text-[11px] font-medium ${
+              stabilizer === opt.id
+                ? 'bg-bg-subtle text-accent-text ring-1 ring-inset ring-accent/40'
+                : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
 
       <button
         type="button"

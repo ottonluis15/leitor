@@ -58,6 +58,19 @@ impl Database {
         }
 
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let target_lower = trimmed.to_lowercase();
+        let mut stmt = conn.prepare("SELECT name FROM collections")?;
+        let exists_dup = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .any(|existing| existing.trim().to_lowercase() == target_lower);
+        drop(stmt);
+        if exists_dup {
+            return Err(DbError::InvalidInput(format!(
+                "Já existe uma coleção chamada \"{trimmed}\"."
+            )));
+        }
+
         let id = Uuid::now_v7().to_string();
         let now = now_millis();
         conn.execute(
@@ -91,6 +104,19 @@ impl Database {
             ));
         }
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let target_lower = trimmed.to_lowercase();
+        let mut stmt = conn.prepare("SELECT name FROM collections WHERE id != ?1")?;
+        let exists_dup = stmt
+            .query_map(params![collection_id], |row| row.get::<_, String>(0))?
+            .filter_map(Result::ok)
+            .any(|existing| existing.trim().to_lowercase() == target_lower);
+        drop(stmt);
+        if exists_dup {
+            return Err(DbError::InvalidInput(format!(
+                "Já existe uma coleção chamada \"{trimmed}\"."
+            )));
+        }
+
         let updated = conn.execute(
             "UPDATE collections SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
             params![trimmed, description, now_millis(), collection_id],
@@ -202,5 +228,29 @@ mod tests {
         assert!(db.list_collections().expect("list").is_empty());
         // Obra permanece intacta na biblioteca
         assert_eq!(db.list_books(&LibraryQuery::default()).expect("books").total, 1);
+    }
+
+    #[test]
+    fn rejects_duplicate_collection_names_case_insensitive_and_supports_multiple_collections() {
+        let db = Database::open_in_memory().expect("db");
+        let (book, _) = db
+            .register_or_get_book(&sample_book("/m.epub", "hm1", "Duna"))
+            .expect("book");
+
+        let c1 = db.create_collection("Ficção", None).expect("c1");
+        let c2 = db.create_collection("Favoritos 2026", None).expect("c2");
+
+        let dup = db.create_collection("ficção", None);
+        assert!(matches!(dup, Err(DbError::InvalidInput(msg)) if msg.contains("Já existe")));
+
+        let dup_rename = db.rename_collection(&c2.id, "FICÇÃO", None);
+        assert!(matches!(dup_rename, Err(DbError::InvalidInput(msg)) if msg.contains("Já existe")));
+
+        db.add_book_to_collection(&c1.id, &book.id).expect("link c1");
+        db.add_book_to_collection(&c2.id, &book.id).expect("link c2");
+        let ids = db.get_book_collections(&book.id).expect("ids");
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&c1.id));
+        assert!(ids.contains(&c2.id));
     }
 }

@@ -9,6 +9,7 @@ pub mod importer;
 pub mod protocol;
 pub mod security;
 
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use db::Database;
 use tauri::Manager;
 
 pub struct AppState {
+    pub data_dir: PathBuf,
     pub db: Database,
     pub page_cache: DiskLruCache,
     pub cover_cache: CoverCache,
@@ -49,6 +51,7 @@ pub fn run() {
             let cover_cache = CoverCache::new(cache_root.join("covers"))?;
 
             app.manage(Arc::new(AppState {
+                data_dir,
                 db,
                 page_cache,
                 cover_cache,
@@ -57,9 +60,10 @@ pub fn run() {
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("book", |ctx, request, responder| {
-            let state = ctx.app_handle().state::<Arc<AppState>>().inner().clone();
+            let app_handle = ctx.app_handle().clone();
+            let state = app_handle.state::<Arc<AppState>>().inner().clone();
             std::thread::spawn(move || {
-                let response = protocol::handle_book_request(state, request);
+                let response = protocol::handle_book_request(app_handle, state, request);
                 responder.respond(response);
             });
         })
@@ -69,6 +73,9 @@ pub fn run() {
             commands::library::get_home_summary,
             commands::library::toggle_favorite,
             commands::library::update_book_media_type,
+            commands::library::update_book_metadata,
+            commands::library::save_book_cover,
+            commands::library::list_books_missing_covers,
             commands::library::soft_delete_book,
             commands::library::restore_book,
             commands::library::relocate_book_file,
@@ -83,6 +90,9 @@ pub fn run() {
             // Importação e pastas monitoradas
             commands::import::import_files,
             commands::import::import_folder,
+            commands::import::pick_and_import_folder,
+            commands::import::pick_and_import_files,
+            commands::import::reprocess_library_books,
             commands::import::cancel_import,
             commands::import::list_import_runs,
             commands::import::get_import_run_items,
@@ -115,6 +125,8 @@ pub fn run() {
             // Backup e restauração
             commands::backup::export_backup_zip,
             commands::backup::restore_backup_zip,
+            commands::backup::pick_and_export_backup_zip,
+            commands::backup::pick_and_restore_backup_zip,
             // PoCs / Diagnóstico (Fase 0)
             commands::poc::poc_get_diagnostics,
             commands::poc::poc_register_folder,

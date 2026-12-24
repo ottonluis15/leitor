@@ -56,6 +56,8 @@ export function buildCoverUrl(
   bookId: string,
   size: CoverSize = 'thumb',
   platform?: BookPlatform,
+  version?: string | null,
 ): string {
-  return `${getBookProtocolBase(platform)}/cover/${encodeURIComponent(bookId)}/${size}`;
+  const base = `${getBookProtocolBase(platform)}/cover/${encodeURIComponent(bookId)}/${size}`;
+  return version ? `${base}?v=${encodeURIComponent(version)}` : base;
 }

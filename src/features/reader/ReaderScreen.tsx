@@ -9,14 +9,15 @@ import {
   HighlightPopover,
   type TextSelectionInfo,
 } from '@/components/annotations/HighlightPopover';
-import { DrawingOverlay } from '@/components/annotations/DrawingOverlay';
 import { DrawingToolbar, type DrawingTool } from '@/components/annotations/DrawingToolbar';
 import {
   parseDrawingPayload,
   serializeDrawingPayload,
 } from '@/components/annotations/drawingGeometry';
+import type { StabilizerLevel } from '@/components/annotations/strokeSmoothing';
 import type { DrawingStroke, LayoutSnapshot } from '@/features/poc/anchorEngine';
-import { ReaderHud } from './ReaderHud';
+import { ReaderAnnotationsProvider } from './ReaderAnnotationsContext';
+import { ReaderBottomBar, ReaderTopBar } from './ReaderHud';
 import { ReaderLeftPanel } from './ReaderLeftPanel';
 import { ReaderAppearancePanel, type AppearancePanelTab } from './ReaderAppearancePanel';
 import { ReaderSearchPanel } from './ReaderSearchPanel';
@@ -51,17 +52,19 @@ export function ReaderScreen() {
   const [toc, setToc] = useState<TocItem[]>([]);
   const [thumbnails, setThumbnails] = useState<Array<{ index: number; label: string; src: string }>>([]);
   const [location, setLocation] = useState<ReaderLocation | null>(null);
-  const [hudVisible, setHudVisible] = useState(true);
+  const [hudVisible, setHudVisible] = useState(false);
   const [leftOpen, setLeftOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceTab, setAppearanceTab] = useState<AppearancePanelTab>('appearance');
+  const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [selection, setSelection] = useState<TextSelectionInfo | null>(null);
   const [drawMode, setDrawMode] = useState(false);
   const [drawTool, setDrawTool] = useState<DrawingTool>('pen');
   const [drawColor, setDrawColor] = useState<string>(HIGHLIGHT_COLORS[0]!.solid);
-  const [undoStack, setUndoStack] = useState<DrawingStroke[][]>([]);
-  const [redoStack, setRedoStack] = useState<DrawingStroke[][]>([]);
+  const [drawWidthScale, setDrawWidthScale] = useState(1);
+  const [drawStabilizer, setDrawStabilizer] = useState<StabilizerLevel>('smooth');
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
   const [error, setError] = useState<string | null>(null);
 
   const engineRef = useRef<ReaderHandle | null>(null);
@@ -69,7 +72,14 @@ export function ReaderScreen() {
   const sessionStartRef = useRef<number>(0);
   const drawingSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const drawingIdByLocatorRef = useRef<Map<string, string>>(new Map());
-  const prevDrawingKeyRef = useRef<string>('');
+  const annotationsRef = useRef<AnnotationItem[]>([]);
+  const undoByPageRef = useRef<Map<string, DrawingStroke[][]>>(new Map());
+  const redoByPageRef = useRef<Map<string, DrawingStroke[][]>>(new Map());
+  const lastDrawnKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    annotationsRef.current = annotations;
+  }, [annotations]);
 
   const activePalette = useMemo(
     () =>
@@ -84,6 +94,8 @@ export function ReaderScreen() {
     let active = true;
     sessionStartRef.current = Date.now();
     drawingIdByLocatorRef.current.clear();
+    undoByPageRef.current.clear();
+    redoByPageRef.current.clear();
     Promise.all([
       tauriApi.getBookDetails(activeBookId),
       tauriApi.getBookReaderPrefs(activeBookId),
@@ -131,23 +143,15 @@ export function ReaderScreen() {
         ? '0'
         : 'page-1';
 
-  useEffect(() => {
-    if (prevDrawingKeyRef.current !== currentDrawingKey) {
-      prevDrawingKeyRef.current = currentDrawingKey;
-      setUndoStack([]);
-      setRedoStack([]);
-    }
-  }, [currentDrawingKey]);
+  const syncHistoryFlags = useCallback((key: string) => {
+    setHistoryState({
+      canUndo: (undoByPageRef.current.get(key)?.length ?? 0) > 0,
+      canRedo: (redoByPageRef.current.get(key)?.length ?? 0) > 0,
+    });
+  }, []);
 
-  const currentDrawingAnn = useMemo(
-    () => annotations.find((a) => a.kind === 'drawing' && a.locatorValue === currentDrawingKey) ?? null,
-    [annotations, currentDrawingKey],
-  );
-
-  const currentDrawingPayload = useMemo(
-    () => parseDrawingPayload(currentDrawingAnn?.drawingJson ?? null),
-    [currentDrawingAnn],
-  );
+  const canUndo = historyState.canUndo;
+  const canRedo = historyState.canRedo;
 
   const flushProgress = useCallback(
     (loc: ReaderLocation | null, addSeconds = 0) => {
@@ -233,6 +237,7 @@ export function ReaderScreen() {
           quotePrefix: selection.quotePrefix || null,
           quoteSuffix: selection.quoteSuffix || null,
           noteText,
+          rectsJson: selection.rects && selection.rects.length > 0 ? JSON.stringify(selection.rects) : null,
           chapterTitle: selection.chapterTitle,
           pageNumber: selection.pageNumber,
           percentage: selection.percentage,
@@ -240,7 +245,7 @@ export function ReaderScreen() {
         setAnnotations((prev) => [created, ...prev]);
         setSelection(null);
         window.getSelection()?.removeAllRanges();
-        showToast({ message: noteText ? 'Nota salva.' : 'Grifo adicionado.' });
+        showToast({ message: noteText ? 'Comentário salvo.' : 'Grifo adicionado.' });
       } catch (err) {
         showToast({ message: err instanceof Error ? err.message : String(err) });
       }
@@ -248,27 +253,57 @@ export function ReaderScreen() {
     [book, isTauri, selection, showToast],
   );
 
-  const persistDrawing = useCallback(
-    (nextStrokes: DrawingStroke[], snapshot?: LayoutSnapshot) => {
+  const handleUpdateAnnotation = useCallback(
+    async (id: string, patch: { color?: HighlightColorId; noteText?: string }) => {
+      try {
+        const updated = await tauriApi.updateAnnotation({
+          id,
+          color: patch.color,
+          noteText: patch.noteText,
+        });
+        setAnnotations((prev) => prev.map((a) => (a.id === id ? updated : a)));
+        showToast({ message: 'Anotação atualizada.' });
+      } catch (err) {
+        showToast({ message: err instanceof Error ? err.message : String(err) });
+      }
+    },
+    [showToast],
+  );
+
+  const persistDrawingForPage = useCallback(
+    (locatorKey: string, nextStrokes: DrawingStroke[], snapshot?: LayoutSnapshot) => {
       if (!book || !isTauri) return;
-      const locKey = currentDrawingKey;
+
       const locType =
-        location?.locatorType ??
-        (book.layoutType === 'fixed'
+        book.layoutType === 'fixed'
           ? 'pdf_page'
           : book.layoutType === 'comic'
             ? 'comic_page'
-            : 'cfi');
-      const chapterTitle = location?.chapterTitle ?? null;
-      const pageNumber = location?.currentPage ?? null;
-      const percentage = location?.percentage ?? null;
+            : 'cfi';
+      const numericPage =
+        book.layoutType === 'fixed'
+          ? Number.parseInt(locatorKey, 10) || null
+          : book.layoutType === 'comic'
+            ? (Number.parseInt(locatorKey, 10) || 0) + 1
+            : (latestLocationRef.current?.currentPage ?? null);
+      const chapterTitle =
+        book.layoutType === 'reflowable' ? (latestLocationRef.current?.chapterTitle ?? null) : null;
+      const percentage =
+        numericPage && latestLocationRef.current?.totalPages
+          ? (numericPage / latestLocationRef.current.totalPages) * 100
+          : (latestLocationRef.current?.percentage ?? null);
+
+      const existing = annotationsRef.current.find(
+        (a) => a.kind === 'drawing' && a.locatorValue === locatorKey,
+      );
+      const prevPayload = parseDrawingPayload(existing?.drawingJson ?? null);
       const payloadJson = serializeDrawingPayload({
         strokes: nextStrokes,
-        originLayout: snapshot ?? currentDrawingPayload.originLayout,
+        originLayout: snapshot ?? prevPayload.originLayout,
       });
 
-      // Atualização otimista local
-      const existingId = drawingIdByLocatorRef.current.get(locKey);
+      // Atualização otimista local (apenas o overlay inscrito nesta locatorKey re-renderiza via store!).
+      const existingId = drawingIdByLocatorRef.current.get(locatorKey);
       if (existingId) {
         setAnnotations((prev) =>
           prev.map((a) =>
@@ -277,10 +312,10 @@ export function ReaderScreen() {
         );
       }
 
-      // Fila serializada para evitar duplicação em traços rápidos na mesma página
+      // Fila serializada para evitar duplicação em traços rápidos na mesma página.
       drawingSaveChainRef.current = drawingSaveChainRef.current.then(async () => {
         try {
-          const knownId = drawingIdByLocatorRef.current.get(locKey);
+          const knownId = drawingIdByLocatorRef.current.get(locatorKey);
           if (knownId) {
             const updated = await tauriApi.updateAnnotation({
               id: knownId,
@@ -293,13 +328,13 @@ export function ReaderScreen() {
               kind: 'drawing',
               color: drawColor,
               locatorType: locType,
-              locatorValue: locKey,
+              locatorValue: locatorKey,
               drawingJson: payloadJson,
               chapterTitle,
-              pageNumber,
+              pageNumber: numericPage,
               percentage,
             });
-            drawingIdByLocatorRef.current.set(locKey, created.id);
+            drawingIdByLocatorRef.current.set(locatorKey, created.id);
             setAnnotations((prev) => [created, ...prev]);
           }
         } catch (err) {
@@ -307,45 +342,64 @@ export function ReaderScreen() {
         }
       });
     },
-    [
-      book,
-      currentDrawingKey,
-      currentDrawingPayload.originLayout,
-      drawColor,
-      isTauri,
-      location,
-      showToast,
-    ],
+    [book, drawColor, isTauri, showToast],
   );
 
-  const handleChangeStrokes = useCallback(
-    (next: DrawingStroke[], snapshot: LayoutSnapshot) => {
-      setUndoStack((prev) => [...prev.slice(-29), currentDrawingPayload.strokes]);
-      setRedoStack([]);
-      persistDrawing(next, snapshot);
+  const handleCommitPageStrokes = useCallback(
+    (locatorKey: string, nextStrokes: DrawingStroke[], snapshot: LayoutSnapshot) => {
+      const existing = annotationsRef.current.find(
+        (a) => a.kind === 'drawing' && a.locatorValue === locatorKey,
+      );
+      const prevStrokes = parseDrawingPayload(existing?.drawingJson ?? null).strokes;
+
+      const stack = undoByPageRef.current.get(locatorKey) ?? [];
+      undoByPageRef.current.set(locatorKey, [...stack.slice(-29), prevStrokes]);
+      redoByPageRef.current.set(locatorKey, []);
+      lastDrawnKeyRef.current = locatorKey;
+      syncHistoryFlags(locatorKey);
+
+      persistDrawingForPage(locatorKey, nextStrokes, snapshot);
     },
-    [currentDrawingPayload.strokes, persistDrawing],
+    [persistDrawingForPage, syncHistoryFlags],
   );
 
   const handleUndoStroke = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const previous = prev[prev.length - 1]!;
-      setRedoStack((r) => [...r.slice(-29), currentDrawingPayload.strokes]);
-      persistDrawing(previous);
-      return prev.slice(0, -1);
-    });
-  }, [currentDrawingPayload.strokes, persistDrawing]);
+    const key = lastDrawnKeyRef.current || currentDrawingKey;
+    const undoStack = undoByPageRef.current.get(key);
+    if (!undoStack || undoStack.length === 0) return;
+
+    const existing = annotationsRef.current.find(
+      (a) => a.kind === 'drawing' && a.locatorValue === key,
+    );
+    const currentStrokes = parseDrawingPayload(existing?.drawingJson ?? null).strokes;
+    const previous = undoStack[undoStack.length - 1]!;
+
+    undoByPageRef.current.set(key, undoStack.slice(0, -1));
+    const redoStack = redoByPageRef.current.get(key) ?? [];
+    redoByPageRef.current.set(key, [...redoStack.slice(-29), currentStrokes]);
+    syncHistoryFlags(key);
+
+    persistDrawingForPage(key, previous);
+  }, [currentDrawingKey, persistDrawingForPage, syncHistoryFlags]);
 
   const handleRedoStroke = useCallback(() => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const restored = prev[prev.length - 1]!;
-      setUndoStack((u) => [...u.slice(-29), currentDrawingPayload.strokes]);
-      persistDrawing(restored);
-      return prev.slice(0, -1);
-    });
-  }, [currentDrawingPayload.strokes, persistDrawing]);
+    const key = lastDrawnKeyRef.current || currentDrawingKey;
+    const redoStack = redoByPageRef.current.get(key);
+    if (!redoStack || redoStack.length === 0) return;
+
+    const existing = annotationsRef.current.find(
+      (a) => a.kind === 'drawing' && a.locatorValue === key,
+    );
+    const currentStrokes = parseDrawingPayload(existing?.drawingJson ?? null).strokes;
+    const restored = redoStack[redoStack.length - 1]!;
+
+    redoByPageRef.current.set(key, redoStack.slice(0, -1));
+    const undoStack = undoByPageRef.current.get(key) ?? [];
+    undoByPageRef.current.set(key, [...undoStack.slice(-29), currentStrokes]);
+    syncHistoryFlags(key);
+
+    persistDrawingForPage(key, restored);
+  }, [currentDrawingKey, persistDrawingForPage, syncHistoryFlags]);
 
   const handleDeleteAnnotation = useCallback(
     async (ann: AnnotationItem) => {
@@ -369,6 +423,12 @@ export function ReaderScreen() {
     },
     [showToast],
   );
+
+  const handleOpenAnnotation = useCallback((ann: AnnotationItem) => {
+    setFocusedAnnotationId(ann.id);
+    setAppearanceTab('annotations');
+    setAppearanceOpen(true);
+  }, []);
 
   const handleToggleDrawMode = useCallback(() => {
     setSelection(null);
@@ -472,6 +532,17 @@ export function ReaderScreen() {
     handleRedoStroke,
   ]);
 
+  const drawConfig = useMemo(
+    () => ({
+      active: drawMode,
+      tool: drawTool,
+      color: drawColor,
+      widthScale: drawWidthScale,
+      stabilizer: drawStabilizer,
+    }),
+    [drawMode, drawTool, drawColor, drawWidthScale, drawStabilizer],
+  );
+
   if (error) {
     return (
       <div className="flex h-full items-center justify-center bg-bg p-6">
@@ -495,105 +566,119 @@ export function ReaderScreen() {
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden bg-bg text-text"
+      className="flex h-full w-full flex-col overflow-hidden bg-[#18191B] text-text"
       onMouseMove={(e) => {
-        if (e.clientY <= 72 || e.clientY >= window.innerHeight - 92) {
+        if (e.clientY <= 36) {
           setHudVisible(true);
         }
       }}
     >
-      {book.layoutType === 'reflowable' && (
-        <ReflowEngine
-          ref={engineRef}
-          book={book}
-          palette={activePalette}
-          prefs={settings.readerPrefs}
-          flowMode={effectiveFlow}
-          initialLocator={readerInitialLocator}
-          annotations={annotations}
-          onLocationChange={setLocation}
-          onTocLoaded={setToc}
-          onCenterTap={() => setHudVisible((v) => !v)}
-          onSideTap={handleSideTap}
-          onTextSelected={(sel) => {
-            if (!drawMode) setSelection(sel);
-          }}
-          onAnnotationClick={() => {
-            setAppearanceTab('annotations');
-            setAppearanceOpen(true);
-          }}
-        />
-      )}
+      <ReaderTopBar
+        visible={hudVisible}
+        title={book.title}
+        isBookmarked={isBookmarked}
+        drawMode={drawMode}
+        onBack={handleBack}
+        onToggleLeftPanel={() => setLeftOpen(true)}
+        onToggleSearch={() => setSearchOpen((v) => !v)}
+        onToggleBookmark={() => void handleToggleBookmark()}
+        onToggleDrawMode={handleToggleDrawMode}
+        onToggleAppearance={() => setAppearanceOpen(true)}
+      />
 
-      {book.layoutType === 'fixed' && (
-        <PdfEngine
-          ref={engineRef}
-          book={book}
-          flowMode={effectiveFlow}
-          pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
-          fitMode={perBookPrefs.fitMode ?? 'width'}
-          zoom={perBookPrefs.zoom ?? 1}
-          initialLocator={readerInitialLocator}
-          disableTapZones={drawMode}
-          onLocationChange={setLocation}
-          onTocLoaded={setToc}
-          onThumbnailsLoaded={setThumbnails}
-          onTextSelected={(sel) => {
-            if (!drawMode) setSelection(sel);
-          }}
-          onCenterTap={() => setHudVisible((v) => !v)}
-          onSideTap={handleSideTap}
-        />
-      )}
+      <ReaderAnnotationsProvider
+        annotations={annotations}
+        drawConfig={drawConfig}
+        onCommitPageStrokes={handleCommitPageStrokes}
+        onAnnotationClick={handleOpenAnnotation}
+      >
+        <main className="relative min-h-0 flex-1 overflow-hidden">
+          {book.layoutType === 'reflowable' && (
+            <ReflowEngine
+              ref={engineRef}
+              book={book}
+              palette={activePalette}
+              prefs={settings.readerPrefs}
+              flowMode={effectiveFlow}
+              initialLocator={readerInitialLocator}
+              annotations={annotations}
+              onLocationChange={setLocation}
+              onTocLoaded={setToc}
+              onCenterTap={() => setHudVisible((v) => !v)}
+              onSideTap={handleSideTap}
+              onTextSelected={(sel) => {
+                if (!drawMode) setSelection(sel);
+              }}
+              onAnnotationClick={handleOpenAnnotation}
+            />
+          )}
 
-      {book.layoutType === 'comic' && (
-        <ComicEngine
-          ref={engineRef}
-          book={book}
-          flowMode={effectiveFlow}
-          pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
-          rtl={Boolean(perBookPrefs.rtl)}
-          doublePage={Boolean(perBookPrefs.doublePage)}
-          fitMode={perBookPrefs.fitMode ?? 'height'}
-          zoom={perBookPrefs.zoom ?? 1}
-          initialLocator={readerInitialLocator}
-          onLocationChange={setLocation}
-          onThumbnailsLoaded={setThumbnails}
-        />
-      )}
+          {book.layoutType === 'fixed' && (
+            <PdfEngine
+              ref={engineRef}
+              book={book}
+              flowMode={effectiveFlow}
+              pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
+              fitMode={perBookPrefs.fitMode ?? 'width'}
+              zoom={perBookPrefs.zoom ?? 1}
+              initialLocator={readerInitialLocator}
+              disableTapZones={drawMode}
+              onLocationChange={setLocation}
+              onTocLoaded={setToc}
+              onThumbnailsLoaded={setThumbnails}
+              onTextSelected={(sel) => {
+                if (!drawMode) setSelection(sel);
+              }}
+              onCenterTap={() => setHudVisible((v) => !v)}
+              onSideTap={handleSideTap}
+            />
+          )}
 
-      {/* Zonas de toque transparentes para HQ/mangá (desativadas no modo desenho para não virar página) */}
-      {book.layoutType === 'comic' && !drawMode && (
-        <div
-          className="pointer-events-auto fixed inset-0 z-10 grid grid-cols-4"
-          aria-hidden="true"
-        >
-          <div onClick={() => handleSideTap('left')} />
-          <div className="col-span-2" onClick={() => setHudVisible((v) => !v)} />
-          <div onClick={() => handleSideTap('right')} />
-        </div>
-      )}
+          {book.layoutType === 'comic' && (
+            <ComicEngine
+              ref={engineRef}
+              book={book}
+              flowMode={effectiveFlow}
+              pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
+              rtl={Boolean(perBookPrefs.rtl)}
+              doublePage={Boolean(perBookPrefs.doublePage)}
+              fitMode={perBookPrefs.fitMode ?? 'height'}
+              zoom={perBookPrefs.zoom ?? 1}
+              initialLocator={readerInitialLocator}
+              disableTapZones={drawMode}
+              onLocationChange={setLocation}
+              onThumbnailsLoaded={setThumbnails}
+              onCenterTap={() => setHudVisible((v) => !v)}
+              onSideTap={handleSideTap}
+            />
+          )}
+        </main>
+      </ReaderAnnotationsProvider>
 
-      {/* Camada de desenho livre (ativa ou exibindo traços salvos da página atual) */}
-      <DrawingOverlay
-        active={drawMode}
-        tool={drawTool}
-        color={drawColor}
-        strokes={currentDrawingPayload.strokes}
-        originLayout={currentDrawingPayload.originLayout}
-        isReflowable={book.layoutType === 'reflowable'}
-        fontSizePx={settings.readerPrefs.fontSizePx}
-        onChangeStrokes={handleChangeStrokes}
+      <ReaderBottomBar
+        visible={hudVisible}
+        title={book.title}
+        location={location}
+        rtl={isRtlComic}
+        onSeekPage={(page) => {
+          const locator = book.layoutType === 'comic' ? String(page - 1) : String(page);
+          engineRef.current?.goToLocator(locator);
+        }}
+        onSeekFraction={(frac) => engineRef.current?.goToFraction(frac)}
       />
 
       {drawMode && (
         <DrawingToolbar
           tool={drawTool}
           color={drawColor}
-          canUndo={undoStack.length > 0}
-          canRedo={redoStack.length > 0}
+          widthScale={drawWidthScale}
+          stabilizer={drawStabilizer}
+          canUndo={canUndo}
+          canRedo={canRedo}
           onToolChange={setDrawTool}
           onColorChange={setDrawColor}
+          onWidthScaleChange={setDrawWidthScale}
+          onStabilizerChange={setDrawStabilizer}
           onUndo={handleUndoStroke}
           onRedo={handleRedoStroke}
           onDone={() => setDrawMode(false)}
@@ -611,21 +696,6 @@ export function ReaderScreen() {
           setSelection(null);
         }}
         onClose={() => setSelection(null)}
-      />
-
-      <ReaderHud
-        visible={hudVisible}
-        title={book.title}
-        location={location}
-        isBookmarked={isBookmarked}
-        drawMode={drawMode}
-        onBack={handleBack}
-        onToggleLeftPanel={() => setLeftOpen(true)}
-        onToggleSearch={() => setSearchOpen((v) => !v)}
-        onToggleBookmark={() => void handleToggleBookmark()}
-        onToggleDrawMode={handleToggleDrawMode}
-        onToggleAppearance={() => setAppearanceOpen(true)}
-        onSeekFraction={(frac) => engineRef.current?.goToFraction(frac)}
       />
 
       <ReaderLeftPanel
@@ -648,14 +718,19 @@ export function ReaderScreen() {
 
       <ReaderAppearancePanel
         open={appearanceOpen}
-        onClose={() => setAppearanceOpen(false)}
+        onClose={() => {
+          setAppearanceOpen(false);
+          setFocusedAnnotationId(null);
+        }}
         activeTab={appearanceTab}
         onTabChange={setAppearanceTab}
         layoutType={book.layoutType}
         perBookPrefs={perBookPrefs}
         onChangePerBookPrefs={handleChangePerBookPrefs}
         annotations={annotations}
+        focusedAnnotationId={focusedAnnotationId}
         onSelectAnnotation={(ann) => engineRef.current?.goToLocator(ann.locatorValue)}
+        onUpdateAnnotation={handleUpdateAnnotation}
         onDeleteAnnotation={(ann) => void handleDeleteAnnotation(ann)}
       />
 

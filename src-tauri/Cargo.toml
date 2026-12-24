@@ -1,6 +1,6 @@
 [package]
 name = "leitor"
-version = "0.1.0"
+version = "0.2.0"
 description = "Aplicativo offline de leitura de livros, HQs e mangás"
 authors = ["Leitor"]
 edition = "2021"

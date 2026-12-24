@@ -1,13 +1,16 @@
 import { BookMarked, FolderOpen, FilePlus2, ArrowRight } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getDictionary } from '@/i18n';
+import { detectBookPlatform } from '@/services/bookProtocol';
 import { useAppStore } from '@/state/useAppStore';
 import { tauriApi } from '@/services/tauriApi';
 import type { ThemeId } from '@/styles/themes';
 
 export function OnboardingScreen() {
   const dict = getDictionary('pt-BR');
-  const { settings, updateSettings, navigate, bumpLibrary, showToast, isTauri } = useAppStore();
+  const { settings, updateSettings, navigate, bumpLibrary, triggerCoverBackfill, showToast, isTauri } =
+    useAppStore();
+  const isAndroid = detectBookPlatform() === 'android';
 
   const themes: Array<{ id: Exclude<ThemeId, 'custom'>; label: string; bg: string; fg: string }> = [
     { id: 'light', label: dict.themes.light, bg: '#FFFFFF', fg: '#1A1A1A' },
@@ -26,6 +29,23 @@ export function OnboardingScreen() {
       await completeAndGo('import');
       return;
     }
+    if (isAndroid) {
+      try {
+        const summary = await tauriApi.pickAndImportFolder(true);
+        if (!summary) return;
+        await updateSettings({ onboardingCompleted: true });
+        navigate('import');
+        bumpLibrary();
+        triggerCoverBackfill();
+        showToast({
+          message: `${summary.added} obra(s) importada(s) de "${summary.sourceLabel}".`,
+        });
+      } catch (err) {
+        showToast({ message: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
     const selected = await open({
       directory: true,
       multiple: false,
@@ -37,6 +57,7 @@ export function OnboardingScreen() {
     try {
       const summary = await tauriApi.importFolder(selected, true);
       bumpLibrary();
+      triggerCoverBackfill();
       showToast({
         message: `${summary.added} obra(s) importada(s) de "${summary.sourceLabel}".`,
       });
@@ -50,6 +71,21 @@ export function OnboardingScreen() {
       await completeAndGo('import');
       return;
     }
+    if (isAndroid) {
+      try {
+        const summary = await tauriApi.pickAndImportFiles();
+        if (!summary) return;
+        await updateSettings({ onboardingCompleted: true });
+        navigate('import');
+        bumpLibrary();
+        triggerCoverBackfill();
+        showToast({ message: `${summary.added} obra(s) adicionada(s).` });
+      } catch (err) {
+        showToast({ message: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
     const selected = await open({
       multiple: true,
       title: 'Escolher arquivos para importar',
@@ -67,6 +103,7 @@ export function OnboardingScreen() {
     try {
       const summary = await tauriApi.importFiles(paths);
       bumpLibrary();
+      triggerCoverBackfill();
       showToast({ message: `${summary.added} obra(s) adicionada(s).` });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : String(err) });

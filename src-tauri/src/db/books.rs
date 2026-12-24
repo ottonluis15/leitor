@@ -4,7 +4,7 @@ use rusqlite::types::Value;
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use super::{build_fts_prefix_query, now_millis, Database, DbError};
+use super::{build_fts_prefix_query, normalize_sort_title, now_millis, Database, DbError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +36,40 @@ pub struct BookItem {
     pub added_at: i64,
     pub last_opened_at: Option<i64>,
     pub finished_at: Option<i64>,
+    pub metadata_edited: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupBookRow {
+    pub id: String,
+    pub source_uri: String,
+    pub file_name: String,
+    pub format: String,
+    pub content_hash: String,
+    pub file_status: String,
+    pub is_internal_copy: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalBookLocation {
+    pub source_uri: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub file_mtime: Option<i64>,
+    pub is_internal_copy: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReprocessBookRow {
+    pub id: String,
+    pub source_uri: String,
+    pub format: String,
+    pub file_name: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub cover_hash: Option<String>,
+    pub page_count: Option<i32>,
+    pub metadata_edited: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -75,7 +109,7 @@ const BOOK_SELECT_COLUMNS: &str = "
     b.description, b.isbn, b.published_year, b.format, b.media_type, b.layout_type,
     b.file_name, b.file_size, b.file_status, b.source_uri, b.is_internal_copy,
     b.cover_hash, b.cover_ratio, b.page_count, b.is_favorite, b.read_status,
-    b.progress_pct, b.added_at, b.last_opened_at, b.finished_at
+    b.progress_pct, b.added_at, b.last_opened_at, b.finished_at, b.metadata_edited
 ";
 
 fn map_book_item(row: &Row<'_>) -> rusqlite::Result<BookItem> {
@@ -107,6 +141,7 @@ fn map_book_item(row: &Row<'_>) -> rusqlite::Result<BookItem> {
         added_at: row.get(24)?,
         last_opened_at: row.get(25)?,
         finished_at: row.get(26)?,
+        metadata_edited: row.get::<_, i32>(27)? != 0,
     })
 }
 
@@ -345,6 +380,162 @@ impl Database {
         .map_err(DbError::from)
     }
 
+    pub fn find_book_by_content_hash_with_status(
+        &self,
+        hash: &str,
+    ) -> Result<Option<(String, String, String)>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.query_row(
+            "SELECT id, source_uri, file_status
+             FROM books
+             WHERE content_hash = ?1 AND deleted_at IS NULL
+             ORDER BY CASE WHEN file_status = 'available' THEN 0 ELSE 1 END
+             LIMIT 1",
+            params![hash],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn list_books_for_backup(&self) -> Result<Vec<BackupBookRow>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, source_uri, file_name, format, content_hash, file_status, is_internal_copy
+             FROM books
+             WHERE deleted_at IS NULL
+             ORDER BY added_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupBookRow {
+                    id: row.get(0)?,
+                    source_uri: row.get(1)?,
+                    file_name: row.get(2)?,
+                    format: row.get(3)?,
+                    content_hash: row.get(4)?,
+                    file_status: row.get(5)?,
+                    is_internal_copy: row.get::<_, i32>(6)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn snapshot_available_files_by_hash(
+        &self,
+    ) -> Result<std::collections::HashMap<String, LocalBookLocation>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT content_hash, source_uri, file_name, file_size, file_mtime, is_internal_copy
+             FROM books
+             WHERE deleted_at IS NULL AND file_status = 'available'",
+        )?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                LocalBookLocation {
+                    source_uri: row.get(1)?,
+                    file_name: row.get(2)?,
+                    file_size: row.get::<_, i64>(3)? as u64,
+                    file_mtime: row.get(4)?,
+                    is_internal_copy: row.get::<_, i32>(5)? != 0,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (hash, loc) = row?;
+            map.entry(hash).or_insert(loc);
+        }
+        Ok(map)
+    }
+
+    pub fn update_restored_internal_book(
+        &self,
+        book_id: &str,
+        internal_path: &str,
+        file_name: &str,
+        file_size: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        conn.execute(
+            "UPDATE books
+             SET source_uri = ?1, file_name = ?2, file_size = ?3,
+                 is_internal_copy = 1, file_status = 'available', updated_at = ?4
+             WHERE id = ?5",
+            params![internal_path, file_name, file_size as i64, now_millis(), book_id],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn relink_book_by_hash(
+        &self,
+        book_id: &str,
+        new_source_uri: &str,
+        new_file_name: &str,
+        new_file_size: u64,
+        new_file_mtime: Option<i64>,
+        folder_id: Option<&str>,
+        is_internal_copy: bool,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let conflict: Option<String> = conn
+            .query_row(
+                "SELECT id FROM books WHERE source_uri = ?1 AND id != ?2 AND deleted_at IS NULL LIMIT 1",
+                params![new_source_uri, book_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if conflict.is_some() {
+            return Ok(false);
+        }
+
+        // Remove eventual registro soft-deleted usando o mesmo source_uri
+        conn.execute(
+            "DELETE FROM books WHERE source_uri = ?1 AND deleted_at IS NOT NULL",
+            params![new_source_uri],
+        )?;
+
+        let now = now_millis();
+        let updated = if let Some(fid) = folder_id {
+            conn.execute(
+                "UPDATE books
+                 SET source_uri = ?1, file_name = ?2, file_size = ?3, file_mtime = ?4,
+                     folder_id = ?5, is_internal_copy = ?6, file_status = 'available', updated_at = ?7
+                 WHERE id = ?8 AND deleted_at IS NULL",
+                params![
+                    new_source_uri,
+                    new_file_name,
+                    new_file_size as i64,
+                    new_file_mtime,
+                    fid,
+                    is_internal_copy as i32,
+                    now,
+                    book_id
+                ],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE books
+                 SET source_uri = ?1, file_name = ?2, file_size = ?3, file_mtime = ?4,
+                     is_internal_copy = ?5, file_status = 'available', updated_at = ?6
+                 WHERE id = ?7 AND deleted_at IS NULL",
+                params![
+                    new_source_uri,
+                    new_file_name,
+                    new_file_size as i64,
+                    new_file_mtime,
+                    is_internal_copy as i32,
+                    now,
+                    book_id
+                ],
+            )?
+        };
+        Ok(updated > 0)
+    }
+
     pub fn mark_book_available_if_exists(&self, book_id: &str) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         conn.execute(
@@ -431,6 +622,162 @@ impl Database {
         let sql = format!("SELECT {BOOK_SELECT_COLUMNS} FROM books b WHERE b.id = ?1");
         conn.query_row(&sql, params![book_id], map_book_item)
             .map_err(DbError::from)
+    }
+
+    pub fn update_book_metadata(
+        &self,
+        book_id: &str,
+        title: &str,
+        author: Option<&str>,
+    ) -> Result<BookItem, DbError> {
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            return Err(DbError::InvalidInput(
+                "O título da obra não pode ficar vazio.".to_string(),
+            ));
+        }
+        let clean_author = author
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let sort_title = normalize_sort_title(trimmed_title);
+        let now = now_millis();
+
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let updated = conn.execute(
+            "UPDATE books
+             SET title = ?1, sort_title = ?2, author = ?3, metadata_edited = 1, updated_at = ?4
+             WHERE id = ?5 AND deleted_at IS NULL",
+            params![trimmed_title, sort_title, clean_author, now, book_id],
+        )?;
+        if updated == 0 {
+            return Err(DbError::NotFound(format!("Obra {book_id}")));
+        }
+
+        let sql = format!("SELECT {BOOK_SELECT_COLUMNS} FROM books b WHERE b.id = ?1");
+        conn.query_row(&sql, params![book_id], map_book_item)
+            .map_err(DbError::from)
+    }
+
+    pub fn update_book_cover(
+        &self,
+        book_id: &str,
+        cover_hash: &str,
+        cover_ratio: f64,
+    ) -> Result<BookItem, DbError> {
+        let now = now_millis();
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let updated = conn.execute(
+            "UPDATE books
+             SET cover_hash = ?1, cover_ratio = ?2, updated_at = ?3
+             WHERE id = ?4 AND deleted_at IS NULL",
+            params![cover_hash, cover_ratio, now, book_id],
+        )?;
+        if updated == 0 {
+            return Err(DbError::NotFound(format!("Obra {book_id}")));
+        }
+
+        let sql = format!("SELECT {BOOK_SELECT_COLUMNS} FROM books b WHERE b.id = ?1");
+        conn.query_row(&sql, params![book_id], map_book_item)
+            .map_err(DbError::from)
+    }
+
+    pub fn list_books_for_reprocess(&self) -> Result<Vec<ReprocessBookRow>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, source_uri, format, file_name, title, author, cover_hash, page_count, metadata_edited
+             FROM books
+             WHERE deleted_at IS NULL
+             ORDER BY added_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ReprocessBookRow {
+                    id: row.get(0)?,
+                    source_uri: row.get(1)?,
+                    format: row.get(2)?,
+                    file_name: row.get(3)?,
+                    title: row.get(4)?,
+                    author: row.get(5)?,
+                    cover_hash: row.get(6)?,
+                    page_count: row.get(7)?,
+                    metadata_edited: row.get::<_, i32>(8)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn apply_reprocessed_book_data(
+        &self,
+        book_id: &str,
+        new_title: Option<&str>,
+        new_author: Option<Option<&str>>,
+        new_cover: Option<(&str, f64)>,
+        new_page_count: Option<i32>,
+    ) -> Result<bool, DbError> {
+        let mut sets: Vec<String> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+
+        if let Some(title) = new_title {
+            sets.push("title = ?".to_string());
+            values.push(Value::Text(title.to_string()));
+            sets.push("sort_title = ?".to_string());
+            values.push(Value::Text(normalize_sort_title(title)));
+        }
+
+        if let Some(author_opt) = new_author {
+            sets.push("author = ?".to_string());
+            match author_opt {
+                Some(a) => values.push(Value::Text(a.to_string())),
+                None => values.push(Value::Null),
+            }
+        }
+
+        if let Some((hash, ratio)) = new_cover {
+            sets.push("cover_hash = ?".to_string());
+            values.push(Value::Text(hash.to_string()));
+            sets.push("cover_ratio = ?".to_string());
+            values.push(Value::Real(ratio));
+        }
+
+        if let Some(pages) = new_page_count {
+            sets.push("page_count = ?".to_string());
+            values.push(Value::Integer(pages as i64));
+        }
+
+        if sets.is_empty() {
+            return Ok(false);
+        }
+
+        sets.push("updated_at = ?".to_string());
+        values.push(Value::Integer(now_millis()));
+        values.push(Value::Text(book_id.to_string()));
+
+        let sql = format!(
+            "UPDATE books SET {} WHERE id = ? AND deleted_at IS NULL",
+            sets.join(", ")
+        );
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let changed = conn.execute(&sql, rusqlite::params_from_iter(values.iter()))?;
+        Ok(changed > 0)
+    }
+
+    pub fn list_books_missing_covers(&self, limit: usize) -> Result<Vec<BookItem>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let clamped = limit.clamp(1, 1000) as i64;
+        let sql = format!(
+            "SELECT {BOOK_SELECT_COLUMNS}
+             FROM books b
+             WHERE b.deleted_at IS NULL
+               AND b.file_status = 'available'
+               AND (b.cover_hash IS NULL OR b.cover_hash = '')
+             ORDER BY b.added_at DESC
+             LIMIT ?1"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![clamped], map_book_item)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 }
 
@@ -566,5 +913,90 @@ mod tests {
         // Tentar associar ao arquivo de outra obra ativa retorna erro de conflito
         let conflict = db.relocate_book_file(&b1.id, "/cur/b.epub", "b.epub", 2048, None);
         assert!(matches!(conflict, Err(DbError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn update_book_metadata_sets_flag_and_updates_fts() {
+        let db = Database::open_in_memory().expect("db");
+        let (book, _) = db
+            .register_or_get_book(&sample_book("/meta.pdf", "m1", "Microsoft Word - rascunho.doc"))
+            .expect("insert");
+
+        let updated = db
+            .update_book_metadata(&book.id, "O Alquimista", Some("Paulo Coelho"))
+            .expect("update meta");
+        assert_eq!(updated.title, "O Alquimista");
+        assert_eq!(updated.author.as_deref(), Some("Paulo Coelho"));
+        assert!(updated.metadata_edited);
+
+        let hits = db.search_books_fts("alquimista").expect("fts");
+        assert_eq!(hits, vec![book.id.clone()]);
+        let empty = db.update_book_metadata(&book.id, "   ", None);
+        assert!(matches!(empty, Err(DbError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn update_book_cover_and_list_missing_covers() {
+        let db = Database::open_in_memory().expect("db");
+        let (b1, _) = db
+            .register_or_get_book(&sample_book("/c1.pdf", "ch1", "Sem Capa"))
+            .expect("insert b1");
+        let (b2, _) = db
+            .register_or_get_book(&sample_book("/c2.pdf", "ch2", "Com Capa"))
+            .expect("insert b2");
+
+        assert_eq!(db.list_books_missing_covers(10).expect("missing").len(), 2);
+        let updated = db
+            .update_book_cover(&b2.id, "deadbeef1234", 0.7)
+            .expect("cover");
+        assert_eq!(updated.cover_hash.as_deref(), Some("deadbeef1234"));
+        assert!((updated.cover_ratio.unwrap_or(0.0) - 0.7).abs() < 0.001);
+
+        let missing = db.list_books_missing_covers(10).expect("missing after");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].id, b1.id);
+    }
+
+    #[test]
+    fn apply_reprocessed_book_data_preserves_manual_edits() {
+        let db = Database::open_in_memory().expect("db");
+        let (b1, _) = db
+            .register_or_get_book(&sample_book("/r1.pdf", "rh1", "Corrompido"))
+            .expect("insert b1");
+        let (b2, _) = db
+            .register_or_get_book(&sample_book("/r2.pdf", "rh2", "Original"))
+            .expect("insert b2");
+
+        db.update_book_metadata(&b2.id, "Editado Manualmente", Some("Autor Real"))
+            .expect("manual edit");
+
+        let rows = db.list_books_for_reprocess().expect("rows");
+        let row1 = rows.iter().find(|r| r.id == b1.id).unwrap();
+        let row2 = rows.iter().find(|r| r.id == b2.id).unwrap();
+        assert!(!row1.metadata_edited);
+        assert!(row2.metadata_edited);
+
+        db.apply_reprocessed_book_data(
+            &b1.id,
+            Some("Corrigido"),
+            Some(Some("Novo Autor")),
+            Some(("abc123", 0.66)),
+            Some(120),
+        )
+        .expect("apply b1");
+
+        db.apply_reprocessed_book_data(&b2.id, None, None, Some(("def456", 0.75)), None)
+            .expect("apply b2");
+
+        let details1 = db.get_book_details(&b1.id).expect("d1");
+        assert_eq!(details1.book.title, "Corrigido");
+        assert_eq!(details1.book.author.as_deref(), Some("Novo Autor"));
+        assert_eq!(details1.book.cover_hash.as_deref(), Some("abc123"));
+        assert_eq!(details1.book.page_count, Some(120));
+
+        let details2 = db.get_book_details(&b2.id).expect("d2");
+        assert_eq!(details2.book.title, "Editado Manualmente");
+        assert_eq!(details2.book.author.as_deref(), Some("Autor Real"));
+        assert_eq!(details2.book.cover_hash.as_deref(), Some("def456"));
     }
 }

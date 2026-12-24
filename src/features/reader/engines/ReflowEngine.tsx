@@ -17,7 +17,8 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { buildEpubEntryUrl, buildRawBookUrl } from '@/services/bookProtocol';
 import { tauriApi } from '@/services/tauriApi';
 import { getHighlightColor } from '@/styles/highlightColors';
-import type { ThemePalette } from '@/styles/themes';
+import { computeContrastRatio, type ThemePalette } from '@/styles/themes';
+import { PageInkOverlay } from '@/components/annotations/PageInkOverlay';
 import type { AnnotationItem, BookItem, ReaderFlowMode, ReaderPreferences } from '@/types/domain';
 import type { TextSelectionInfo } from '@/components/annotations/HighlightPopover';
 import { buildReflowCss } from '../readerStyles';
@@ -71,9 +72,11 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
   const txtBookRef = useRef<TxtFoliateBook | null>(null);
   const lastLocRef = useRef<ReaderLocation | null>(null);
   const appliedHighlightsRef = useRef<Set<string>>(new Set());
+  const lastSelectionAtRef = useRef(0);
   const systemReduced = useReducedMotion();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [currentLocatorKey, setCurrentLocatorKey] = useState('page-1');
 
   const callbacksRef = useRef({
     onLocationChange,
@@ -162,6 +165,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         percentage: pct,
       };
       lastLocRef.current = loc;
+      setCurrentLocatorKey(loc.locatorValue || 'page-1');
       callbacksRef.current.onLocationChange(loc);
     };
 
@@ -201,11 +205,20 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         if (!quoteExact) return;
 
         const range = sel.getRangeAt(0);
-        const cfi = view.getCFI(index, range);
+        let cfi: string;
+        try {
+          cfi = view.getCFI(index, range) || '';
+        } catch {
+          cfi = '';
+        }
         const rect = range.getBoundingClientRect();
         const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
-        const x = (frameRect?.left ?? 0) + rect.left + rect.width / 2;
-        const y = (frameRect?.top ?? 0) + rect.top;
+        const left = (frameRect?.left ?? 0) + rect.left;
+        const top = (frameRect?.top ?? 0) + rect.top;
+        const right = (frameRect?.left ?? 0) + rect.right;
+        const bottom = (frameRect?.top ?? 0) + rect.bottom;
+        const x = left + rect.width / 2;
+        const y = top;
 
         // Contexto antes/depois (TextQuoteSelector)
         const containerText = range.commonAncestorContainer.textContent ?? '';
@@ -216,6 +229,11 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
             ? containerText.slice(foundIdx + quoteExact.length, foundIdx + quoteExact.length + 32)
             : '';
 
+        if (!cfi) {
+          cfi = `quote:${index}:${Math.max(0, foundIdx)}`;
+        }
+
+        lastSelectionAtRef.current = performance.now();
         callbacksRef.current.onTextSelected?.({
           locatorType: 'cfi',
           locatorValue: cfi,
@@ -227,6 +245,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           percentage: lastLocRef.current?.percentage ?? null,
           x,
           y,
+          selectionRect: { left, top, right, bottom },
         });
       };
 
@@ -240,6 +259,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       doc.addEventListener('click', (clickEv: MouseEvent) => {
         const target = clickEv.target as HTMLElement | null;
         if (target?.closest('a')) return;
+        // Ignora click residual logo após soltar o mouse/dedo em uma seleção.
+        if (performance.now() - lastSelectionAtRef.current < 320) return;
         const selection = doc.defaultView?.getSelection()?.toString() ?? '';
         if (selection.trim().length > 0) return;
 
@@ -387,9 +408,17 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     view.renderer.setStyles?.(buildReflowCss(palette, prefs));
   }, [palette, prefs, flowMode, systemReduced]);
 
+  const isLightThemeBg = computeContrastRatio(palette.bg, '#000000') >= 5;
+
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: palette.bg }}>
       <div ref={hostRef} className="h-full w-full" />
+      <PageInkOverlay
+        locatorKey={currentLocatorKey}
+        isLightBackground={isLightThemeBg}
+        isReflowable
+        fontSizePx={prefs.fontSizePx}
+      />
       {loading && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-bg/90 text-sm text-text-muted">
           Abrindo {book.format.toUpperCase()}...

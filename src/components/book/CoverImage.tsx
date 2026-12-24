@@ -10,17 +10,18 @@ interface CoverImageProps {
 }
 
 export function CoverImage({ book, size = 'thumb', className = '' }: CoverImageProps) {
-  const [failed, setFailed] = useState(false);
-  const hasCover = Boolean(book.coverHash) && !failed;
+  const coverKey = `${book.id}:${book.coverHash ?? ''}`;
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const hasCover = Boolean(book.coverHash) && failedKey !== coverKey;
 
   if (hasCover) {
     return (
       <img
-        src={buildCoverUrl(book.id, size)}
+        src={buildCoverUrl(book.id, size, undefined, book.coverHash)}
         alt={`Capa de ${book.title}`}
         loading="lazy"
         decoding="async"
-        onError={() => setFailed(true)}
+        onError={() => setFailedKey(coverKey)}
         className={`h-full w-full object-cover ${className}`}
       />
     );

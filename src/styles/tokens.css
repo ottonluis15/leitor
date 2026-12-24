@@ -20,10 +20,11 @@
   --radius-lg: 12px;
   --radius-pill: 9999px;
 
-  /* Transições (150 a 250 ms) */
+  /* Transições (150 a 250 ms) e animação de virar página (~500 ms) */
   --duration-fast: 150ms;
   --duration-base: 200ms;
   --duration-slow: 250ms;
+  --duration-page-turn: 500ms;
   --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Alvo mínimo de toque */
@@ -107,19 +108,20 @@ body {
   }
 }
 
-/* Animação 2.5D de virada de página (PoC 3) */
+/* Animação 3D suave de virada de página (~500 ms com sombra) */
 .page-turn-stage {
-  perspective: 1400px;
+  perspective: 1800px;
+  transform-style: preserve-3d;
 }
 
 .page-turn-leaf-next {
   transform-origin: left center;
-  animation: leitor-flip-next var(--duration-slow) var(--ease-calm) both;
+  animation: leitor-flip-next var(--duration-page-turn) cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 
 .page-turn-leaf-prev {
   transform-origin: right center;
-  animation: leitor-flip-prev var(--duration-slow) var(--ease-calm) both;
+  animation: leitor-flip-prev var(--duration-page-turn) cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 
 @keyframes leitor-flip-next {
@@ -127,16 +129,22 @@ body {
     transform: rotateY(0deg);
     opacity: 1;
     filter: brightness(1);
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
     visibility: visible;
   }
+  50% {
+    box-shadow: 18px 0 36px rgba(0, 0, 0, 0.38);
+    filter: brightness(0.92);
+  }
   99% {
-    opacity: 0.1;
+    opacity: 0.08;
     visibility: visible;
   }
   100% {
-    transform: rotateY(-88deg);
+    transform: rotateY(-102deg);
     opacity: 0;
-    filter: brightness(0.82);
+    filter: brightness(0.76);
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
     visibility: hidden;
   }
 }
@@ -146,16 +154,22 @@ body {
     transform: rotateY(0deg);
     opacity: 1;
     filter: brightness(1);
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
     visibility: visible;
   }
+  50% {
+    box-shadow: -18px 0 36px rgba(0, 0, 0, 0.38);
+    filter: brightness(0.92);
+  }
   99% {
-    opacity: 0.1;
+    opacity: 0.08;
     visibility: visible;
   }
   100% {
-    transform: rotateY(88deg);
+    transform: rotateY(102deg);
     opacity: 0;
-    filter: brightness(0.82);
+    filter: brightness(0.76);
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
     visibility: hidden;
   }
 }

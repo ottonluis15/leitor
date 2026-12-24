@@ -1,0 +1,1 @@
+ALTER TABLE books ADD COLUMN metadata_edited INTEGER NOT NULL DEFAULT 0;

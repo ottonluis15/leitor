@@ -1,13 +1,16 @@
-import { Minus, Plus, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
+import { Minus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { DrawingPreview } from '@/components/annotations/DrawingPreview';
+import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useAppStore } from '@/state/useAppStore';
-import { getHighlightColor } from '@/styles/highlightColors';
+import { HIGHLIGHT_COLORS, getHighlightColor } from '@/styles/highlightColors';
 import type { ThemeId } from '@/styles/themes';
 import type {
   AnnotationItem,
   ComicFitMode,
+  HighlightColorId,
   LayoutType,
   PerBookReaderPrefs,
   ReaderFontFamily,
@@ -25,7 +28,12 @@ interface ReaderAppearancePanelProps {
   perBookPrefs: PerBookReaderPrefs;
   onChangePerBookPrefs: (patch: Partial<PerBookReaderPrefs>) => void;
   annotations: AnnotationItem[];
+  focusedAnnotationId?: string | null;
   onSelectAnnotation: (ann: AnnotationItem) => void;
+  onUpdateAnnotation: (
+    id: string,
+    patch: { color?: HighlightColorId; noteText?: string },
+  ) => Promise<void>;
   onDeleteAnnotation: (ann: AnnotationItem) => void;
 }
 
@@ -44,12 +52,19 @@ export function ReaderAppearancePanel({
   perBookPrefs,
   onChangePerBookPrefs,
   annotations,
+  focusedAnnotationId = null,
   onSelectAnnotation,
+  onUpdateAnnotation,
   onDeleteAnnotation,
 }: ReaderAppearancePanelProps) {
   const bp = useBreakpoint();
   const systemReduced = useReducedMotion();
   const { settings, updateSettings, updateReaderPrefs } = useAppStore();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingColor, setEditingColor] = useState<HighlightColorId>('amber');
+  const [editingNote, setEditingNote] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   if (!open) return null;
 
   const isMobile = bp === 'mobile';
@@ -131,10 +146,14 @@ export function ReaderAppearancePanel({
                   ann.pageNumber ? `Pág. ${ann.pageNumber}` : null,
                   ann.percentage !== null ? `${Math.round(ann.percentage)}%` : null,
                 ].filter(Boolean);
+                const isEditing = editingId === ann.id;
+                const isFocused = focusedAnnotationId === ann.id;
                 return (
                   <li
                     key={ann.id}
-                    className="rounded-[var(--radius-md)] border border-border bg-bg-elevated p-3"
+                    className={`rounded-[var(--radius-md)] border bg-bg-elevated p-3 ${
+                      isFocused ? 'border-accent ring-1 ring-accent/40' : 'border-border'
+                    }`}
                     style={{ borderLeftWidth: '4px', borderLeftColor: colorHex }}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -155,20 +174,92 @@ export function ReaderAppearancePanel({
                             &ldquo;{ann.quoteExact}&rdquo;
                           </blockquote>
                         )}
-                        {ann.noteText && (
+                        {!isEditing && ann.noteText && (
                           <p className="text-xs text-text">{ann.noteText}</p>
                         )}
                         {ann.kind === 'drawing' && <DrawingPreview drawingJson={ann.drawingJson} />}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteAnnotation(ann)}
-                        aria-label="Remover anotação"
-                        className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:text-danger"
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      </button>
+                      <div className="flex shrink-0 items-center">
+                        {ann.kind !== 'drawing' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(ann.id);
+                              setEditingColor(getHighlightColor(ann.color).id);
+                              setEditingNote(ann.noteText ?? '');
+                            }}
+                            aria-label="Editar anotação"
+                            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:text-text"
+                          >
+                            <Pencil className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteAnnotation(ann)}
+                          aria-label="Remover anotação"
+                          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:text-danger"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
+
+                    {isEditing && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          setSavingEdit(true);
+                          void onUpdateAnnotation(ann.id, {
+                            color: editingColor,
+                            noteText: editingNote.trim(),
+                          }).finally(() => {
+                            setSavingEdit(false);
+                            setEditingId(null);
+                          });
+                        }}
+                        className="mt-2.5 space-y-2 border-t border-border pt-2.5"
+                      >
+                        <div className="flex items-center gap-1.5" role="group" aria-label="Alterar cor">
+                          {HIGHLIGHT_COLORS.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              aria-label={`Cor ${c.label}`}
+                              aria-pressed={editingColor === c.id}
+                              onClick={() => setEditingColor(c.id)}
+                              className={`h-6 w-6 rounded-[var(--radius-pill)] border border-border ${
+                                editingColor === c.id ? 'ring-2 ring-text ring-offset-1' : ''
+                              }`}
+                              style={{ backgroundColor: c.solid }}
+                            />
+                          ))}
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={editingNote}
+                          onChange={(e) => setEditingNote(e.target.value)}
+                          placeholder="Editar comentário..."
+                          className="w-full rounded-[var(--radius-sm)] border border-border bg-bg p-2 text-xs text-text"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            className="touch-target rounded-[var(--radius-sm)] px-2.5 text-xs text-text-muted hover:bg-bg-subtle"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingEdit}
+                            className="touch-target rounded-[var(--radius-sm)] bg-accent-solid px-3 text-xs font-medium text-on-accent disabled:opacity-50"
+                          >
+                            {savingEdit ? 'Salvando...' : 'Salvar'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </li>
                 );
               })}
@@ -179,7 +270,7 @@ export function ReaderAppearancePanel({
         <div className="space-y-5">
 
       {/* Tema */}
-      <section className="space-y-2">
+      <section className="space-y-3">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">Tema</p>
         <div className="grid grid-cols-5 gap-1.5">
           {themeOptions.map((opt) => (
@@ -198,6 +289,7 @@ export function ReaderAppearancePanel({
             </button>
           ))}
         </div>
+        <SavedAppearancesSection compact />
       </section>
 
       {/* Modo contínuo / paginado + animação */}

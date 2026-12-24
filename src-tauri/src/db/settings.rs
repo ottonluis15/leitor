@@ -42,6 +42,17 @@ impl Default for ReaderPreferences {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAppearancePreset {
+    pub id: String,
+    pub name: String,
+    pub theme_id: String,
+    pub custom_theme: CustomThemeColors,
+    pub reader_prefs: ReaderPreferences,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub onboarding_completed: bool,
@@ -51,6 +62,8 @@ pub struct AppSettings {
     pub library_view_mode: String,
     pub sidebar_collapsed: bool,
     pub reader_prefs: ReaderPreferences,
+    pub saved_appearances: Vec<SavedAppearancePreset>,
+    pub active_appearance_id: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -67,6 +80,8 @@ impl Default for AppSettings {
             library_view_mode: "grid".to_string(),
             sidebar_collapsed: false,
             reader_prefs: ReaderPreferences::default(),
+            saved_appearances: Vec::new(),
+            active_appearance_id: None,
         }
     }
 }
@@ -151,5 +166,46 @@ mod tests {
         assert_eq!(parsed.reader_prefs.flow_mode, "paginated");
         assert_eq!(parsed.reader_prefs.font_size_px, 18);
         assert!(parsed.reader_prefs.page_turn_animation);
+        assert!(parsed.saved_appearances.is_empty());
+        assert!(parsed.active_appearance_id.is_none());
+    }
+
+    #[test]
+    fn persists_saved_appearance_presets() {
+        let db = Database::open_in_memory().expect("db");
+        let defaults = db.get_app_settings().expect("defaults");
+        let preset = SavedAppearancePreset {
+            id: "preset-1".to_string(),
+            name: "Noite Sépia".to_string(),
+            theme_id: "custom".to_string(),
+            custom_theme: CustomThemeColors {
+                bg: "#1B1612".to_string(),
+                text: "#EDE2D3".to_string(),
+                accent: "#D17B47".to_string(),
+            },
+            reader_prefs: ReaderPreferences {
+                font_family: "literata".to_string(),
+                font_size_px: 20,
+                line_height: 1.8,
+                ..ReaderPreferences::default()
+            },
+            created_at: 1_700_000_000_000,
+        };
+        let settings = AppSettings {
+            theme_id: "custom".to_string(),
+            custom_theme: preset.custom_theme.clone(),
+            reader_prefs: preset.reader_prefs.clone(),
+            saved_appearances: vec![preset],
+            active_appearance_id: Some("preset-1".to_string()),
+            ..defaults
+        };
+        db.save_app_settings(&settings).expect("save");
+
+        let loaded = db.get_app_settings().expect("load");
+        assert_eq!(loaded.saved_appearances.len(), 1);
+        assert_eq!(loaded.saved_appearances[0].name, "Noite Sépia");
+        assert_eq!(loaded.saved_appearances[0].custom_theme.bg, "#1B1612");
+        assert_eq!(loaded.saved_appearances[0].reader_prefs.font_size_px, 20);
+        assert_eq!(loaded.active_appearance_id.as_deref(), Some("preset-1"));
     }
 }

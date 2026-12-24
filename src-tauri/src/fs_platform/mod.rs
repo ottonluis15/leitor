@@ -45,6 +45,32 @@ pub fn is_supported_extension(ext: &str) -> bool {
     SUPPORTED_EXTENSIONS.contains(&ext.to_lowercase().as_str())
 }
 
+pub fn is_android_saf_uri(uri: &str) -> bool {
+    let trimmed = uri.trim_start();
+    trimmed.starts_with("content://") || trimmed.starts_with('{')
+}
+
+/// Abre um arquivo de leitura unificando caminhos Desktop (`std::fs::File`)
+/// e URIs Android SAF (`FsUri` em JSON ou `content://`) via `tauri-plugin-android-fs`.
+pub fn open_source_file(
+    app: Option<&tauri::AppHandle>,
+    source_uri: &str,
+) -> Result<std::fs::File, StorageError> {
+    #[cfg(target_os = "android")]
+    {
+        if is_android_saf_uri(source_uri) {
+            let handle = app.ok_or_else(|| {
+                StorageError::PermissionLost(
+                    "Contexto do aplicativo indisponível para abrir URI Android SAF.".to_string(),
+                )
+            })?;
+            return android_saf::AndroidSafStorage::new(handle.clone()).open_file(source_uri);
+        }
+    }
+    let _ = app;
+    std::fs::File::open(source_uri).map_err(StorageError::Io)
+}
+
 pub trait PlatformStorage {
     fn list_folder_recursive(
         &self,

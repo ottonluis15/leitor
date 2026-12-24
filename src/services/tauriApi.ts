@@ -26,6 +26,7 @@ import type {
   MediaType,
   ReadingProgressRecord,
   RegisteredBookResult,
+  ReprocessSummary,
   SaveReadingProgressInput,
   SystemDiagnostics,
   TxtDocument,
@@ -50,6 +51,15 @@ export const tauriApi = {
   },
   updateBookMediaType(bookId: string, mediaType: MediaType): Promise<void> {
     return invoke<void>('update_book_media_type', { bookId, mediaType });
+  },
+  updateBookMetadata(bookId: string, title: string, author: string | null): Promise<BookItem> {
+    return invoke<BookItem>('update_book_metadata', { bookId, title, author });
+  },
+  saveBookCover(bookId: string, imageBytes: number[]): Promise<BookItem> {
+    return invoke<BookItem>('save_book_cover', { bookId, imageBytes });
+  },
+  listBooksMissingCovers(limit = 200): Promise<BookItem[]> {
+    return invoke<BookItem[]>('list_books_missing_covers', { limit });
   },
   softDeleteBook(bookId: string): Promise<void> {
     return invoke<void>('soft_delete_book', { bookId });
@@ -94,6 +104,15 @@ export const tauriApi = {
   },
   importFolder(path: string, includeSubdirs: boolean): Promise<ImportSummary> {
     return invoke<ImportSummary>('import_folder', { path, includeSubdirs });
+  },
+  pickAndImportFolder(includeSubdirs: boolean): Promise<ImportSummary | null> {
+    return invoke<ImportSummary | null>('pick_and_import_folder', { includeSubdirs });
+  },
+  pickAndImportFiles(): Promise<ImportSummary | null> {
+    return invoke<ImportSummary | null>('pick_and_import_files');
+  },
+  reprocessLibraryBooks(): Promise<ReprocessSummary> {
+    return invoke<ReprocessSummary>('reprocess_library_books');
   },
   cancelImport(): Promise<void> {
     return invoke<void>('cancel_import');
@@ -190,11 +209,17 @@ export const tauriApi = {
   },
 
   // Backup e restauração (.zip)
-  exportBackupZip(targetPath: string): Promise<BackupExportSummary> {
-    return invoke<BackupExportSummary>('export_backup_zip', { targetPath });
+  exportBackupZip(targetPath: string, includeBooks: boolean): Promise<BackupExportSummary> {
+    return invoke<BackupExportSummary>('export_backup_zip', { targetPath, includeBooks });
   },
   restoreBackupZip(sourcePath: string): Promise<BackupRestoreSummary> {
     return invoke<BackupRestoreSummary>('restore_backup_zip', { sourcePath });
+  },
+  pickAndExportBackupZip(includeBooks: boolean): Promise<BackupExportSummary | null> {
+    return invoke<BackupExportSummary | null>('pick_and_export_backup_zip', { includeBooks });
+  },
+  pickAndRestoreBackupZip(): Promise<BackupRestoreSummary | null> {
+    return invoke<BackupRestoreSummary | null>('pick_and_restore_backup_zip');
   },
 
   // Diagnóstico e PoCs (Fase 0)

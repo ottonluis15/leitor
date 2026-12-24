@@ -9,6 +9,7 @@ import {
   MinusCircle,
   XCircle,
 } from 'lucide-react';
+import { detectBookPlatform } from '@/services/bookProtocol';
 import { tauriApi } from '@/services/tauriApi';
 import { useAppStore } from '@/state/useAppStore';
 import { FilterChip } from '@/components/common/FilterChip';
@@ -23,7 +24,8 @@ import type {
 type OutcomeTab = 'added' | 'skipped' | 'errors';
 
 export function ImportScreen() {
-  const { isTauri, bumpLibrary, showToast } = useAppStore();
+  const { isTauri, bumpLibrary, triggerCoverBackfill, showToast } = useAppStore();
+  const isAndroid = detectBookPlatform() === 'android';
   const [includeSubdirs, setIncludeSubdirs] = useState(true);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<ImportProgressEvent | null>(null);
@@ -102,17 +104,34 @@ export function ImportScreen() {
     else if (summary.added === 0 && summary.skipped > 0) setOutcomeTab('skipped');
     else setOutcomeTab('added');
     bumpLibrary();
+    triggerCoverBackfill();
     await loadRuns();
     showToast({
       message: summary.cancelled
-        ? `Importação cancelada (${summary.added} adicionadas).`
-        : `${summary.added} adicionada(s), ${summary.skipped} ignorada(s), ${summary.errors} erro(s).`,
+        ? `Importação cancelada (${summary.added} adicionadas, ${summary.relinked} religadas).`
+        : summary.relinked > 0
+          ? `${summary.added} adicionada(s), ${summary.relinked} religada(s) pelo hash, ${summary.skipped} ignorada(s), ${summary.errors} erro(s).`
+          : `${summary.added} adicionada(s), ${summary.skipped} ignorada(s), ${summary.errors} erro(s).`,
     });
   };
 
   const handleImportFiles = async () => {
     if (!isTauri) return;
     setError(null);
+    if (isAndroid) {
+      setImporting(true);
+      setProgress(null);
+      try {
+        const summary = await tauriApi.pickAndImportFiles();
+        if (summary) await finishWithSummary(summary);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setImporting(false);
+      }
+      return;
+    }
+
     const selected = await open({
       multiple: true,
       title: 'Selecionar livros, HQs ou mangás',
@@ -141,6 +160,20 @@ export function ImportScreen() {
   const handleImportFolder = async () => {
     if (!isTauri) return;
     setError(null);
+    if (isAndroid) {
+      setImporting(true);
+      setProgress(null);
+      try {
+        const summary = await tauriApi.pickAndImportFolder(includeSubdirs);
+        if (summary) await finishWithSummary(summary);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setImporting(false);
+      }
+      return;
+    }
+
     const selected = await open({
       directory: true,
       multiple: false,
@@ -214,6 +247,12 @@ export function ImportScreen() {
         <p className="mt-3 text-xs text-text-muted">
           Formatos aceitos: EPUB, PDF, MOBI, AZW3, FB2, TXT, CBZ, CBR e CB7 (sem suporte a DRM).
         </p>
+        {isAndroid && (
+          <p className="mt-1.5 text-xs text-text-muted">
+            No Android, o seletor nativo concede acesso persistente à pasta escolhida e às suas
+            subpastas sem copiar nem alterar os arquivos originais.
+          </p>
+        )}
       </section>
 
       {error && (

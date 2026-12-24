@@ -1,7 +1,16 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  applyAppearancePresetToSettings,
+  createAppearancePreset,
+  deleteAppearancePresetFromList,
+  renameAppearancePresetInList,
+} from '@/components/appearance/appearancePresets';
+import { startCoverBackfill } from '@/services/coverBackfillService';
 import { isTauriRuntime, tauriApi } from '@/services/tauriApi';
 import { applyThemePalette, buildCustomTheme, BUILTIN_THEMES } from '@/styles/themes';
-import type { AppSettings, BookItem, ReaderPreferences } from '@/types/domain';
+import type { AppSettings, BookItem, ReaderPreferences, ReprocessSummary } from '@/types/domain';
+
+const REPROCESS_STORAGE_KEY = 'leitor:reprocess-v1-done';
 
 export type AppRoute =
   | 'onboarding'
@@ -46,6 +55,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   libraryViewMode: 'grid',
   sidebarCollapsed: false,
   readerPrefs: DEFAULT_READER_PREFS,
+  savedAppearances: [],
+  activeAppearanceId: null,
 };
 
 interface AppContextValue {
@@ -53,6 +64,10 @@ interface AppContextValue {
   settingsLoaded: boolean;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   updateReaderPrefs: (patch: Partial<ReaderPreferences>) => Promise<void>;
+  saveAppearancePreset: (name: string) => void;
+  applyAppearancePreset: (id: string) => void;
+  renameAppearancePreset: (id: string, name: string) => void;
+  deleteAppearancePreset: (id: string) => void;
   reloadSettings: () => Promise<void>;
   route: AppRoute;
   previousRoute: AppRoute;
@@ -70,6 +85,9 @@ interface AppContextValue {
   toast: ToastItem | null;
   showToast: (item: Omit<ToastItem, 'id'>) => void;
   dismissToast: () => void;
+  reprocessingLibrary: boolean;
+  triggerCoverBackfill: (forceReset?: boolean) => void;
+  reprocessLibrary: () => Promise<ReprocessSummary | null>;
   isTauri: boolean;
 }
 
@@ -87,6 +105,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [readerInitialLocator, setReaderInitialLocator] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastItem | null>(null);
+  const [reprocessingLibrary, setReprocessingLibrary] = useState(false);
+  const startupMaintenanceRan = useRef(false);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  const persistSettings = useCallback(
+    (next: AppSettings): Promise<void> => {
+      settingsRef.current = next;
+      setSettings(next);
+      if (!isTauri) return Promise.resolve();
+      const snapshot = next;
+      const run = saveChainRef.current.then(() =>
+        tauriApi.saveAppSettings(snapshot).catch((err: unknown) => {
+          console.error('[useAppStore] Falha ao salvar ajustes:', err);
+        }),
+      );
+      saveChainRef.current = run;
+      return run;
+    },
+    [isTauri],
+  );
 
   useEffect(() => {
     if (!isTauri) return;
@@ -95,11 +134,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .getAppSettings()
       .then((loaded) => {
         if (!active) return;
-        setSettings({
+        const merged: AppSettings = {
           ...DEFAULT_SETTINGS,
           ...loaded,
           readerPrefs: { ...DEFAULT_READER_PREFS, ...loaded.readerPrefs },
-        });
+          savedAppearances: loaded.savedAppearances ?? [],
+          activeAppearanceId: loaded.activeAppearanceId ?? null,
+        };
+        settingsRef.current = merged;
+        setSettings(merged);
         if (!loaded.onboardingCompleted) {
           setRoute('onboarding');
         }
@@ -128,51 +171,112 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
-      setSettings((prev) => {
-        const next: AppSettings = {
-          ...prev,
-          ...patch,
-          readerPrefs: patch.readerPrefs
-            ? { ...prev.readerPrefs, ...patch.readerPrefs }
-            : prev.readerPrefs,
-        };
-        if (isTauri) {
-          void tauriApi.saveAppSettings(next).catch((err: unknown) => {
-            console.error('[useAppStore] Falha ao salvar ajustes:', err);
-          });
-        }
-        return next;
-      });
+      const prev = settingsRef.current;
+      const touchesAppearance =
+        patch.themeId !== undefined ||
+        patch.customTheme !== undefined ||
+        patch.readerPrefs !== undefined;
+      const next: AppSettings = {
+        ...prev,
+        ...patch,
+        readerPrefs: patch.readerPrefs
+          ? { ...prev.readerPrefs, ...patch.readerPrefs }
+          : prev.readerPrefs,
+        activeAppearanceId:
+          patch.activeAppearanceId !== undefined
+            ? patch.activeAppearanceId
+            : touchesAppearance
+              ? null
+              : prev.activeAppearanceId,
+      };
+      await persistSettings(next);
     },
-    [isTauri],
+    [persistSettings],
   );
 
   const updateReaderPrefs = useCallback(
     async (patch: Partial<ReaderPreferences>) => {
-      setSettings((prev) => {
-        const next: AppSettings = {
-          ...prev,
-          readerPrefs: { ...prev.readerPrefs, ...patch },
-        };
-        if (isTauri) {
-          void tauriApi.saveAppSettings(next).catch((err: unknown) => {
-            console.error('[useAppStore] Falha ao salvar preferências de leitura:', err);
-          });
-        }
-        return next;
+      const prev = settingsRef.current;
+      const next: AppSettings = {
+        ...prev,
+        readerPrefs: { ...prev.readerPrefs, ...patch },
+        activeAppearanceId: null,
+      };
+      await persistSettings(next);
+    },
+    [persistSettings],
+  );
+
+  const saveAppearancePreset = useCallback(
+    (name: string) => {
+      const prev = settingsRef.current;
+      const { preset, nextList } = createAppearancePreset(prev, name);
+      void persistSettings({
+        ...prev,
+        savedAppearances: nextList,
+        activeAppearanceId: preset.id,
       });
     },
-    [isTauri],
+    [persistSettings],
+  );
+
+  const applyAppearancePreset = useCallback(
+    (id: string) => {
+      const prev = settingsRef.current;
+      const patch = applyAppearancePresetToSettings(prev, id);
+      if (!patch) return;
+      void persistSettings({
+        ...prev,
+        ...patch,
+        readerPrefs: patch.readerPrefs
+          ? { ...prev.readerPrefs, ...patch.readerPrefs }
+          : prev.readerPrefs,
+      });
+    },
+    [persistSettings],
+  );
+
+  const renameAppearancePreset = useCallback(
+    (id: string, name: string) => {
+      const prev = settingsRef.current;
+      const nextList = renameAppearancePresetInList(prev.savedAppearances ?? [], id, name);
+      void persistSettings({
+        ...prev,
+        savedAppearances: nextList,
+      });
+    },
+    [persistSettings],
+  );
+
+  const deleteAppearancePreset = useCallback(
+    (id: string) => {
+      const prev = settingsRef.current;
+      const { nextList, nextActiveId } = deleteAppearancePresetFromList(
+        prev.savedAppearances ?? [],
+        prev.activeAppearanceId,
+        id,
+      );
+      void persistSettings({
+        ...prev,
+        savedAppearances: nextList,
+        activeAppearanceId: nextActiveId,
+      });
+    },
+    [persistSettings],
   );
 
   const reloadSettings = useCallback(async () => {
     if (!isTauri) return;
     const loaded = await tauriApi.getAppSettings();
-    setSettings({
+    const merged: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...loaded,
       readerPrefs: { ...DEFAULT_READER_PREFS, ...loaded.readerPrefs },
-    });
+      savedAppearances: loaded.savedAppearances ?? [],
+      activeAppearanceId: loaded.activeAppearanceId ?? null,
+    };
+    settingsRef.current = merged;
+    setSettings(merged);
   }, [isTauri]);
 
   const navigate = useCallback((next: AppRoute) => {
@@ -213,6 +317,75 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setToast({ ...item, id });
   }, []);
 
+  const triggerCoverBackfill = useCallback(
+    (forceReset = false) => {
+      if (!isTauri) return;
+      startCoverBackfill({
+        forceReset,
+        onBatchSaved: () => {
+          setLibraryVersion((v) => v + 1);
+        },
+      });
+    },
+    [isTauri],
+  );
+
+  const reprocessLibrary = useCallback(async (): Promise<ReprocessSummary | null> => {
+    if (!isTauri || reprocessingLibrary) return null;
+    setReprocessingLibrary(true);
+    try {
+      const summary = await tauriApi.reprocessLibraryBooks();
+      try {
+        window.localStorage.setItem(REPROCESS_STORAGE_KEY, '1');
+      } catch {
+        // Ignora bloqueio de storage
+      }
+      if (summary.metadataUpdated > 0 || summary.coversGenerated > 0) {
+        setLibraryVersion((v) => v + 1);
+      }
+      triggerCoverBackfill(true);
+      return summary;
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : String(err) });
+      return null;
+    } finally {
+      setReprocessingLibrary(false);
+    }
+  }, [isTauri, reprocessingLibrary, triggerCoverBackfill, showToast]);
+
+  useEffect(() => {
+    if (!isTauri || !settingsLoaded || startupMaintenanceRan.current) return;
+    startupMaintenanceRan.current = true;
+
+    let alreadyReprocessed: boolean;
+    try {
+      alreadyReprocessed = window.localStorage.getItem(REPROCESS_STORAGE_KEY) === '1';
+    } catch {
+      alreadyReprocessed = false;
+    }
+
+    if (!alreadyReprocessed) {
+      void tauriApi
+        .reprocessLibraryBooks()
+        .then((summary) => {
+          try {
+            window.localStorage.setItem(REPROCESS_STORAGE_KEY, '1');
+          } catch {
+            // Ignora bloqueio de storage
+          }
+          if (summary.metadataUpdated > 0 || summary.coversGenerated > 0) {
+            setLibraryVersion((v) => v + 1);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          triggerCoverBackfill();
+        });
+    } else {
+      triggerCoverBackfill();
+    }
+  }, [isTauri, settingsLoaded, triggerCoverBackfill]);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => {
@@ -227,6 +400,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settingsLoaded,
       updateSettings,
       updateReaderPrefs,
+      saveAppearancePreset,
+      applyAppearancePreset,
+      renameAppearancePreset,
+      deleteAppearancePreset,
       reloadSettings,
       route,
       previousRoute,
@@ -244,6 +421,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       showToast,
       dismissToast,
+      reprocessingLibrary,
+      triggerCoverBackfill,
+      reprocessLibrary,
       isTauri,
     }),
     [
@@ -251,6 +431,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settingsLoaded,
       updateSettings,
       updateReaderPrefs,
+      saveAppearancePreset,
+      applyAppearancePreset,
+      renameAppearancePreset,
+      deleteAppearancePreset,
       reloadSettings,
       route,
       previousRoute,
@@ -266,6 +450,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       showToast,
       dismissToast,
+      reprocessingLibrary,
+      triggerCoverBackfill,
+      reprocessLibrary,
       isTauri,
     ],
   );

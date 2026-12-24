@@ -176,10 +176,15 @@ pub fn parse_comic_info_xml(xml: &str) -> ComicInfo {
 }
 
 pub fn inspect_comic_archive(path: &Path, format: &str) -> Result<ComicMetadata, ComicError> {
+    let file = File::open(path)?;
+    inspect_comic_from_file(file, format)
+}
+
+pub fn inspect_comic_from_file(file: File, format: &str) -> Result<ComicMetadata, ComicError> {
     match format.to_lowercase().as_str() {
-        "cbz" => inspect_cbz(path),
-        "cb7" => inspect_cb7(path),
-        "cbr" => inspect_cbr(path),
+        "cbz" => inspect_cbz_file(file),
+        "cb7" => inspect_cb7_file(file),
+        "cbr" => inspect_cbr_file(file),
         other => Err(ComicError::UnsupportedFormat(other.to_string())),
     }
 }
@@ -189,16 +194,24 @@ pub fn extract_comic_page(
     format: &str,
     page_index: usize,
 ) -> Result<(String, Vec<u8>), ComicError> {
+    let file = File::open(path)?;
+    extract_comic_page_from_file(file, format, page_index)
+}
+
+pub fn extract_comic_page_from_file(
+    file: File,
+    format: &str,
+    page_index: usize,
+) -> Result<(String, Vec<u8>), ComicError> {
     match format.to_lowercase().as_str() {
-        "cbz" => extract_cbz_page(path, page_index),
-        "cb7" => extract_cb7_page(path, page_index),
-        "cbr" => extract_cbr_page(path, page_index),
+        "cbz" => extract_cbz_page_file(file, page_index),
+        "cb7" => extract_cb7_page_file(file, page_index),
+        "cbr" => extract_cbr_page_file(file, page_index),
         other => Err(ComicError::UnsupportedFormat(other.to_string())),
     }
 }
 
-fn inspect_cbz(path: &Path) -> Result<ComicMetadata, ComicError> {
-    let file = File::open(path)?;
+fn inspect_cbz_file(file: File) -> Result<ComicMetadata, ComicError> {
     let mut archive = ZipArchive::new(file)?;
     let mut page_names = Vec::new();
     let mut comic_info = None;
@@ -233,42 +246,41 @@ fn inspect_cbz(path: &Path) -> Result<ComicMetadata, ComicError> {
     })
 }
 
-fn extract_cbz_page(path: &Path, page_index: usize) -> Result<(String, Vec<u8>), ComicError> {
-    let meta = inspect_cbz(path)?;
-    let target_name = meta.page_names.get(page_index).ok_or(ComicError::PageOutOfBounds {
-        index: page_index,
-        total: meta.page_count,
-    })?;
-
-    let file = File::open(path)?;
+fn extract_cbz_page_file(file: File, page_index: usize) -> Result<(String, Vec<u8>), ComicError> {
     let mut archive = ZipArchive::new(file)?;
+    let mut pages: Vec<(usize, String)> = Vec::new();
+
     for idx in 0..archive.len() {
-        let mut entry = archive.by_index(idx)?;
+        let entry = archive.by_index(idx)?;
         if entry.is_dir() {
             continue;
         }
         let safe_name = validate_entry_path(entry.name()?.as_ref())?;
-        if safe_name == *target_name {
-            validate_entry_size(
-                &safe_name,
-                entry.compressed_size(),
-                entry.size(),
-                MAX_IMAGE_ENTRY_BYTES,
-            )?;
-            let bytes = read_bounded(&mut entry, &safe_name, MAX_IMAGE_ENTRY_BYTES)?;
-            return Ok((mime_for_image_name(&safe_name).to_string(), bytes));
+        if is_image_entry(&safe_name) {
+            pages.push((idx, safe_name));
         }
     }
 
-    Err(ComicError::PageOutOfBounds {
+    pages.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+    let (target_idx, target_name) = pages.get(page_index).ok_or(ComicError::PageOutOfBounds {
         index: page_index,
-        total: meta.page_count,
-    })
+        total: pages.len(),
+    })?;
+
+    let mut entry = archive.by_index(*target_idx)?;
+    validate_entry_size(
+        target_name,
+        entry.compressed_size(),
+        entry.size(),
+        MAX_IMAGE_ENTRY_BYTES,
+    )?;
+    let bytes = read_bounded(&mut entry, target_name, MAX_IMAGE_ENTRY_BYTES)?;
+    Ok((mime_for_image_name(target_name).to_string(), bytes))
 }
 
-fn inspect_cb7(path: &Path) -> Result<ComicMetadata, ComicError> {
-    let mut reader =
-        SevenZReader::open(path, sevenz_rust2::Password::empty()).map_err(|e| ComicError::SevenZ(e.to_string()))?;
+fn inspect_cb7_file(file: File) -> Result<ComicMetadata, ComicError> {
+    let mut reader = SevenZReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|e| ComicError::SevenZ(e.to_string()))?;
     let mut page_names = Vec::new();
     let mut comic_info = None;
 
@@ -300,54 +312,51 @@ fn inspect_cb7(path: &Path) -> Result<ComicMetadata, ComicError> {
     })
 }
 
-fn extract_cb7_page(path: &Path, page_index: usize) -> Result<(String, Vec<u8>), ComicError> {
-    let meta = inspect_cb7(path)?;
-    let target_name = meta.page_names.get(page_index).ok_or(ComicError::PageOutOfBounds {
-        index: page_index,
-        total: meta.page_count,
-    })?;
+fn extract_cb7_page_file(file: File, page_index: usize) -> Result<(String, Vec<u8>), ComicError> {
+    let mut reader = SevenZReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|e| ComicError::SevenZ(e.to_string()))?;
 
-    let mut reader =
-        SevenZReader::open(path, sevenz_rust2::Password::empty()).map_err(|e| ComicError::SevenZ(e.to_string()))?;
-
-    let mut raw_match = None;
+    let mut pages: Vec<(String, String, u64, u64)> = Vec::new();
     for entry in &reader.archive().files {
         if entry.is_directory() {
             continue;
         }
-        if validate_entry_path(entry.name())? == *target_name {
-            validate_entry_size(
-                target_name,
+        let safe_name = validate_entry_path(entry.name())?;
+        if is_image_entry(&safe_name) {
+            pages.push((
+                entry.name().to_string(),
+                safe_name,
                 entry.compressed_size,
                 entry.size,
-                MAX_IMAGE_ENTRY_BYTES,
-            )?;
-            raw_match = Some(entry.name().to_string());
-            break;
+            ));
         }
     }
 
-    let raw_name = raw_match.ok_or(ComicError::PageOutOfBounds {
-        index: page_index,
-        total: meta.page_count,
-    })?;
+    pages.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+    let (raw_name, safe_name, compressed, size) =
+        pages.get(page_index).ok_or(ComicError::PageOutOfBounds {
+            index: page_index,
+            total: pages.len(),
+        })?;
+
+    validate_entry_size(safe_name, *compressed, *size, MAX_IMAGE_ENTRY_BYTES)?;
 
     let bytes = reader
-        .read_file(&raw_name)
+        .read_file(raw_name)
         .map_err(|e| ComicError::SevenZ(e.to_string()))?;
     if bytes.len() as u64 > MAX_IMAGE_ENTRY_BYTES {
         return Err(ComicError::Guard(ArchiveGuardError::EntryTooLarge {
-            entry: raw_name,
+            entry: raw_name.clone(),
             actual: bytes.len() as u64,
             limit: MAX_IMAGE_ENTRY_BYTES,
         }));
     }
 
-    Ok((mime_for_image_name(target_name).to_string(), bytes))
+    Ok((mime_for_image_name(safe_name).to_string(), bytes))
 }
 
-fn inspect_cbr(path: &Path) -> Result<ComicMetadata, ComicError> {
-    let archive = rars::ArchiveReader::read_path(path).map_err(|e| ComicError::Rar(e.to_string()))?;
+fn inspect_cbr_file(file: File) -> Result<ComicMetadata, ComicError> {
+    let archive = rars::ArchiveReader::read_reader(file).map_err(|e| ComicError::Rar(e.to_string()))?;
     let mut page_names = Vec::new();
     let mut comic_info = None;
 
@@ -382,39 +391,37 @@ fn inspect_cbr(path: &Path) -> Result<ComicMetadata, ComicError> {
     })
 }
 
-fn extract_cbr_page(path: &Path, page_index: usize) -> Result<(String, Vec<u8>), ComicError> {
-    let meta = inspect_cbr(path)?;
-    let target_name = meta.page_names.get(page_index).ok_or(ComicError::PageOutOfBounds {
-        index: page_index,
-        total: meta.page_count,
-    })?;
+fn extract_cbr_page_file(file: File, page_index: usize) -> Result<(String, Vec<u8>), ComicError> {
+    let archive = rars::ArchiveReader::read_reader(file).map_err(|e| ComicError::Rar(e.to_string()))?;
+    let mut pages: Vec<(usize, String, u64, u64)> = Vec::new();
 
-    let archive = rars::ArchiveReader::read_path(path).map_err(|e| ComicError::Rar(e.to_string()))?;
-    let mut matched = None;
     for (index, member) in archive.members().enumerate() {
         if !member.meta.has_payload() {
             continue;
         }
         let raw_name = String::from_utf8_lossy(&member.meta.name).to_string();
-        if validate_entry_path(&raw_name).ok().as_deref() == Some(target_name.as_str()) {
-            validate_entry_size(
-                target_name,
+        let safe_name = validate_entry_path(&raw_name)?;
+        if is_image_entry(&safe_name) {
+            pages.push((
+                index,
+                safe_name,
                 member.meta.packed_size,
                 member.meta.unpacked_size,
-                MAX_IMAGE_ENTRY_BYTES,
-            )?;
-            matched = Some(index);
-            break;
+            ));
         }
     }
 
-    let member_idx = matched.ok_or(ComicError::PageOutOfBounds {
-        index: page_index,
-        total: meta.page_count,
-    })?;
+    pages.sort_by(|a, b| natural_cmp(&a.1, &b.1));
+    let (member_idx, target_name, packed, unpacked) =
+        pages.get(page_index).ok_or(ComicError::PageOutOfBounds {
+            index: page_index,
+            total: pages.len(),
+        })?;
+
+    validate_entry_size(target_name, *packed, *unpacked, MAX_IMAGE_ENTRY_BYTES)?;
 
     let mut reader = archive
-        .open_member(member_idx, rars::ArchiveReadOptions::default())
+        .open_member(*member_idx, rars::ArchiveReadOptions::default())
         .map_err(|e| ComicError::Rar(e.to_string()))?;
     let bounded = read_bounded(&mut reader, target_name, MAX_IMAGE_ENTRY_BYTES)?;
 

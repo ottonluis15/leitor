@@ -22,6 +22,7 @@ pub struct AnnotationItem {
     pub quote_suffix: Option<String>,
     pub note_text: Option<String>,
     pub drawing_json: Option<String>,
+    pub rects_json: Option<String>,
     pub chapter_title: Option<String>,
     pub page_number: Option<i32>,
     pub percentage: Option<f64>,
@@ -53,6 +54,8 @@ pub struct CreateAnnotationInput {
     pub quote_suffix: Option<String>,
     pub note_text: Option<String>,
     pub drawing_json: Option<String>,
+    #[serde(default)]
+    pub rects_json: Option<String>,
     pub chapter_title: Option<String>,
     pub page_number: Option<i32>,
     pub percentage: Option<f64>,
@@ -65,13 +68,15 @@ pub struct UpdateAnnotationInput {
     pub color: Option<String>,
     pub note_text: Option<String>,
     pub drawing_json: Option<String>,
+    #[serde(default)]
+    pub rects_json: Option<String>,
 }
 
 const ANNOTATION_SELECT: &str = "
     a.id, a.book_id, b.title, b.author, b.format, a.kind, a.color,
     a.locator_type, a.locator_value, a.quote_exact, a.quote_prefix, a.quote_suffix,
     a.note_text, a.drawing_json, a.chapter_title, a.page_number, a.percentage,
-    a.created_at, a.updated_at
+    a.created_at, a.updated_at, a.rects_json
 ";
 
 fn map_annotation(row: &Row<'_>) -> rusqlite::Result<AnnotationItem> {
@@ -95,6 +100,7 @@ fn map_annotation(row: &Row<'_>) -> rusqlite::Result<AnnotationItem> {
         percentage: row.get(16)?,
         created_at: row.get(17)?,
         updated_at: row.get(18)?,
+        rects_json: row.get(19)?,
     })
 }
 
@@ -175,12 +181,12 @@ impl Database {
         conn.execute(
             "INSERT INTO annotations (
                 id, book_id, kind, color, locator_type, locator_value,
-                quote_exact, quote_prefix, quote_suffix, note_text, drawing_json,
+                quote_exact, quote_prefix, quote_suffix, note_text, drawing_json, rects_json,
                 chapter_title, page_number, percentage, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10, ?11,
-                ?12, ?13, ?14, ?15, ?15
+                ?7, ?8, ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16, ?16
             )",
             params![
                 id,
@@ -194,6 +200,7 @@ impl Database {
                 input.quote_suffix,
                 input.note_text,
                 input.drawing_json,
+                input.rects_json,
                 input.chapter_title,
                 input.page_number,
                 input.percentage,
@@ -221,19 +228,33 @@ impl Database {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         let now = now_millis();
 
-        let existing: Option<(String, Option<String>, Option<String>)> = conn
+        struct ExistingAnnotationFields {
+            color: String,
+            note_text: Option<String>,
+            drawing_json: Option<String>,
+            rects_json: Option<String>,
+        }
+
+        let existing: Option<ExistingAnnotationFields> = conn
             .query_row(
-                "SELECT color, note_text, drawing_json FROM annotations WHERE id = ?1 AND deleted_at IS NULL",
+                "SELECT color, note_text, drawing_json, rects_json FROM annotations WHERE id = ?1 AND deleted_at IS NULL",
                 params![input.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok(ExistingAnnotationFields {
+                        color: row.get(0)?,
+                        note_text: row.get(1)?,
+                        drawing_json: row.get(2)?,
+                        rects_json: row.get(3)?,
+                    })
+                },
             )
             .optional()?;
 
-        let Some((cur_color, cur_note, cur_drawing)) = existing else {
+        let Some(current) = existing else {
             return Err(DbError::NotFound(format!("Anotação {}", input.id)));
         };
 
-        let next_color = input.color.clone().unwrap_or(cur_color);
+        let next_color = input.color.clone().unwrap_or(current.color);
         let next_note = if input.note_text.is_some() {
             input
                 .note_text
@@ -241,19 +262,24 @@ impl Database {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         } else {
-            cur_note
+            current.note_text
         };
         let next_drawing = if input.drawing_json.is_some() {
             input.drawing_json.clone()
         } else {
-            cur_drawing
+            current.drawing_json
+        };
+        let next_rects = if input.rects_json.is_some() {
+            input.rects_json.clone()
+        } else {
+            current.rects_json
         };
 
         conn.execute(
             "UPDATE annotations
-             SET color = ?1, note_text = ?2, drawing_json = ?3, updated_at = ?4
-             WHERE id = ?5",
-            params![next_color, next_note, next_drawing, now, input.id],
+             SET color = ?1, note_text = ?2, drawing_json = ?3, rects_json = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![next_color, next_note, next_drawing, next_rects, now, input.id],
         )?;
 
         conn.query_row(
@@ -325,11 +351,13 @@ mod tests {
                 quote_suffix: Some(" os juazeiros".to_string()),
                 note_text: Some("Abertura icônica".to_string()),
                 drawing_json: None,
+                rects_json: Some(r#"[{"x":0.1,"y":0.2,"width":0.5,"height":0.03}]"#.to_string()),
                 chapter_title: Some("Mudança".to_string()),
                 page_number: Some(1),
                 percentage: Some(2.0),
             })
             .expect("create highlight");
+        assert!(h.rects_json.as_deref().unwrap_or("").contains("\"width\":0.5"));
 
         db.create_annotation(&CreateAnnotationInput {
             book_id: book.id.clone(),
@@ -342,6 +370,7 @@ mod tests {
             quote_suffix: None,
             note_text: None,
             drawing_json: Some(r#"{"strokes":[]}"#.to_string()),
+            rects_json: None,
             chapter_title: None,
             page_number: Some(4),
             percentage: Some(20.0),
@@ -375,6 +404,7 @@ mod tests {
                 color: Some("sage".to_string()),
                 note_text: Some("Nota atualizada".to_string()),
                 drawing_json: None,
+                rects_json: None,
             })
             .expect("update");
         assert_eq!(updated.color, "sage");

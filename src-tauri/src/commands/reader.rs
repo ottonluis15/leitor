@@ -1,13 +1,13 @@
-use std::path::Path;
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::db::reader::{
     AddBookmarkInput, BookmarkRecord, ReadingProgressRecord, SaveReadingProgressInput,
 };
-use crate::formats::comic::{inspect_comic_archive, ComicMetadata};
-use crate::formats::txt::{read_txt_document as parse_txt_document, TxtDocument};
+use crate::formats::comic::{inspect_comic_from_file, ComicMetadata};
+use crate::formats::txt::{read_txt_document_from_file, TxtDocument};
+use crate::fs_platform::open_source_file;
 use crate::AppState;
 
 #[tauri::command]
@@ -87,6 +87,7 @@ pub fn save_book_reader_prefs(
 
 #[tauri::command]
 pub async fn get_comic_metadata(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     book_id: String,
 ) -> Result<ComicMetadata, String> {
@@ -96,7 +97,8 @@ pub async fn get_comic_metadata(
             .db
             .get_book_source(&book_id)
             .map_err(|e| e.to_string())?;
-        inspect_comic_archive(Path::new(&book.source_uri), &book.format).map_err(|e| e.to_string())
+        let file = open_source_file(Some(&app), &book.source_uri).map_err(|e| e.to_string())?;
+        inspect_comic_from_file(file, &book.format).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -104,6 +106,7 @@ pub async fn get_comic_metadata(
 
 #[tauri::command]
 pub async fn read_txt_document(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     book_id: String,
 ) -> Result<TxtDocument, String> {
@@ -113,7 +116,8 @@ pub async fn read_txt_document(
             .db
             .get_book_source(&book_id)
             .map_err(|e| e.to_string())?;
-        parse_txt_document(Path::new(&book.source_uri)).map_err(|e| e.to_string())
+        let file = open_source_file(Some(&app), &book.source_uri).map_err(|e| e.to_string())?;
+        read_txt_document_from_file(file).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -10,6 +10,8 @@ export interface NormalizedPoint {
   x: number;
   /** Coordenada Y normalizada [0..1] relativa à caixa da página ou bloco. */
   y: number;
+  /** Pressão opcional da caneta stylus [0..1]. */
+  pressure?: number;
 }
 
 export interface LayoutSnapshot {

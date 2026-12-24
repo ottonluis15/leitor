@@ -1,6 +1,4 @@
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 use std::sync::Arc;
 
 use http::header::{
@@ -11,11 +9,13 @@ use http::header::{
 use http::{Method, Request, Response, StatusCode};
 use http_range::HttpRange;
 use percent_encoding::percent_decode_str;
+use tauri::AppHandle;
 use zip::ZipArchive;
 
 use crate::cache::covers::CoverSize;
 
-use crate::formats::comic::extract_comic_page;
+use crate::formats::comic::extract_comic_page_from_file;
+use crate::fs_platform::open_source_file;
 use crate::security::archive_guard::{
     read_bounded, validate_entry_path, validate_entry_size, MAX_IMAGE_ENTRY_BYTES,
     MAX_TEXT_ENTRY_BYTES,
@@ -100,7 +100,11 @@ fn mime_for_raw_format(format: &str) -> &'static str {
 
 /// Roteador do protocolo assíncrono `book://`.
 /// Todas as rotas exigem um `book_id` opaco registrado no SQLite — nunca aceita paths crus.
-pub fn handle_book_request(state: Arc<AppState>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+pub fn handle_book_request(
+    app: AppHandle,
+    state: Arc<AppState>,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     if request.method() == Method::OPTIONS {
         return with_cors(Response::builder())
             .status(StatusCode::NO_CONTENT)
@@ -126,17 +130,25 @@ pub fn handle_book_request(state: Arc<AppState>, request: Request<Vec<u8>>) -> R
     let is_head = request.method() == Method::HEAD;
 
     match route {
-        "raw" => handle_raw_stream(&book.source_uri, &book.format, &request, is_head),
+        "raw" => handle_raw_stream(&app, &book.source_uri, &book.format, &request, is_head),
         "epub" => {
             let decoded = percent_decode_str(rest).decode_utf8_lossy().to_string();
-            handle_epub_entry(&book.source_uri, &decoded, is_head)
+            handle_epub_entry(&app, &book.source_uri, &decoded, is_head)
         }
         "page" => {
             let page_index: usize = match rest.parse() {
                 Ok(i) => i,
                 Err(_) => return error_response(StatusCode::BAD_REQUEST, "Índice de página inválido."),
             };
-            handle_comic_page(&state, &book.id, &book.content_hash, &book.source_uri, &book.format, page_index)
+            handle_comic_page(
+                &app,
+                &state,
+                &book.id,
+                &book.content_hash,
+                &book.source_uri,
+                &book.format,
+                page_index,
+            )
         }
         "cover" => handle_book_cover(&state, book.cover_hash.as_deref(), rest),
         _ => error_response(StatusCode::NOT_FOUND, "Rota book:// desconhecida."),
@@ -168,12 +180,13 @@ fn handle_book_cover(
 }
 
 fn handle_raw_stream(
+    app: &AppHandle,
     source_uri: &str,
     format: &str,
     request: &Request<Vec<u8>>,
     is_head: bool,
 ) -> Response<Vec<u8>> {
-    let mut file = match File::open(source_uri) {
+    let mut file = match open_source_file(Some(app), source_uri) {
         Ok(f) => f,
         Err(_) => return error_response(StatusCode::NOT_FOUND, "Arquivo original inacessível."),
     };
@@ -257,13 +270,18 @@ fn handle_raw_stream(
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-fn handle_epub_entry(source_uri: &str, entry_path: &str, is_head: bool) -> Response<Vec<u8>> {
+fn handle_epub_entry(
+    app: &AppHandle,
+    source_uri: &str,
+    entry_path: &str,
+    is_head: bool,
+) -> Response<Vec<u8>> {
     let safe_path = match validate_entry_path(entry_path) {
         Ok(p) => p,
         Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
     };
 
-    let file = match File::open(source_uri) {
+    let file = match open_source_file(Some(app), source_uri) {
         Ok(f) => f,
         Err(_) => return error_response(StatusCode::NOT_FOUND, "EPUB inacessível."),
     };
@@ -329,6 +347,7 @@ fn handle_epub_entry(source_uri: &str, entry_path: &str, is_head: bool) -> Respo
 }
 
 fn handle_comic_page(
+    app: &AppHandle,
     state: &Arc<AppState>,
     book_id: &str,
     content_hash: &str,
@@ -348,7 +367,17 @@ fn handle_comic_page(
             .unwrap_or_else(|_| Response::new(Vec::new()));
     }
 
-    match extract_comic_page(Path::new(source_uri), format, page_index) {
+    let file = match open_source_file(Some(app), source_uri) {
+        Ok(f) => f,
+        Err(e) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                &format!("Arquivo original inacessível para {book_id}: {e}"),
+            )
+        }
+    };
+
+    match extract_comic_page_from_file(file, format, page_index) {
         Ok((mime, data)) => {
             let _ = state.page_cache.put(&cache_key, &data);
             with_cors(Response::builder())

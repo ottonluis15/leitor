@@ -88,6 +88,7 @@ export interface BookItem {
   addedAt: number;
   lastOpenedAt: number | null;
   finishedAt: number | null;
+  metadataEdited?: boolean;
 }
 
 export interface LibraryQuery {
@@ -165,11 +166,19 @@ export interface ImportSummary {
   runId: string;
   sourceLabel: string;
   added: number;
+  relinked: number;
   skipped: number;
   errors: number;
   missingMarked: number;
   cancelled: boolean;
   folder: WatchedFolderRecord | null;
+}
+
+export interface ReprocessSummary {
+  totalChecked: number;
+  metadataUpdated: number;
+  coversGenerated: number;
+  errors: number;
 }
 
 export interface CustomThemeColors {
@@ -203,6 +212,15 @@ export interface PerBookReaderPrefs {
   flowMode?: ReaderFlowMode;
 }
 
+export interface SavedAppearancePreset {
+  id: string;
+  name: string;
+  themeId: 'light' | 'cream' | 'dark' | 'oled' | 'custom';
+  customTheme: CustomThemeColors;
+  readerPrefs: ReaderPreferences;
+  createdAt: number;
+}
+
 export interface AppSettings {
   onboardingCompleted: boolean;
   themeId: 'light' | 'cream' | 'dark' | 'oled' | 'custom';
@@ -211,6 +229,8 @@ export interface AppSettings {
   libraryViewMode: LibraryViewMode;
   sidebarCollapsed: boolean;
   readerPrefs: ReaderPreferences;
+  savedAppearances?: SavedAppearancePreset[];
+  activeAppearanceId?: string | null;
 }
 
 export interface ReadingProgressRecord {
@@ -288,6 +308,13 @@ export interface TxtDocument {
 export type AnnotationKind = 'highlight' | 'note' | 'drawing';
 export type HighlightColorId = 'amber' | 'sage' | 'sky' | 'rose' | 'lavender';
 
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface AnnotationItem {
   id: string;
   bookId: string;
@@ -303,6 +330,7 @@ export interface AnnotationItem {
   quoteSuffix: string | null;
   noteText: string | null;
   drawingJson: string | null;
+  rectsJson: string | null;
   chapterTitle: string | null;
   pageNumber: number | null;
   percentage: number | null;
@@ -330,6 +358,7 @@ export interface CreateAnnotationInput {
   quoteSuffix?: string | null;
   noteText?: string | null;
   drawingJson?: string | null;
+  rectsJson?: string | null;
   chapterTitle?: string | null;
   pageNumber?: number | null;
   percentage?: number | null;
@@ -340,6 +369,7 @@ export interface UpdateAnnotationInput {
   color?: string;
   noteText?: string | null;
   drawingJson?: string | null;
+  rectsJson?: string | null;
 }
 
 export interface ComicInfo {
@@ -375,13 +405,18 @@ export interface SystemDiagnostics {
 export interface BackupExportSummary {
   outputPath: string;
   sizeBytes: number;
+  includesBookFiles: boolean;
   booksCount: number;
+  includedBooksCount: number;
   annotationsCount: number;
   coversCount: number;
 }
 
 export interface BackupRestoreSummary {
+  includesBookFiles: boolean;
   booksCount: number;
+  booksFilesRestored: number;
+  relinkedBooksCount: number;
   annotationsCount: number;
   coversRestored: number;
   missingBooksCount: number;

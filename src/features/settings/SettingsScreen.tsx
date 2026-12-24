@@ -9,10 +9,12 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import { formatMessage, getDictionary } from '@/i18n';
+import { getDictionary } from '@/i18n';
+import { detectBookPlatform } from '@/services/bookProtocol';
 import { tauriApi } from '@/services/tauriApi';
 import { useAppStore } from '@/state/useAppStore';
-import { computeContrastRatio, type ThemeId } from '@/styles/themes';
+import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
+import type { ThemeId } from '@/styles/themes';
 import type {
   BackupExportSummary,
   BackupRestoreSummary,
@@ -35,14 +37,20 @@ export function SettingsScreen() {
     navigate,
     isTauri,
     bumpLibrary,
+    reprocessingLibrary,
+    triggerCoverBackfill,
+    reprocessLibrary,
     showToast,
   } = useAppStore();
+  const isAndroid = detectBookPlatform() === 'android';
   const [folders, setFolders] = useState<WatchedFolderRecord[]>([]);
   const [busyFolderId, setBusyFolderId] = useState<string | null>(null);
+  const [backupIncludeBooks, setBackupIncludeBooks] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [lastExport, setLastExport] = useState<BackupExportSummary | null>(null);
   const [lastRestore, setLastRestore] = useState<BackupRestoreSummary | null>(null);
   const [pendingRestorePath, setPendingRestorePath] = useState<string | null>(null);
+  const [confirmAndroidRestore, setConfirmAndroidRestore] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
 
   const loadFolders = useCallback(async () => {
@@ -74,6 +82,7 @@ export function SettingsScreen() {
     try {
       const summary = await tauriApi.rescanWatchedFolder(folderId);
       bumpLibrary();
+      triggerCoverBackfill();
       await loadFolders();
       showToast({
         message: `Pasta atualizada: +${summary.added} adicionada(s), ${summary.missingMarked} marcada(s) como ausente.`,
@@ -93,22 +102,49 @@ export function SettingsScreen() {
     });
   };
 
+  const handleReprocessLibrary = async () => {
+    const summary = await reprocessLibrary();
+    if (!summary) return;
+    showToast({
+      message: `Reprocessamento concluído: ${summary.metadataUpdated} título(s)/autor(es) corrigido(s), ${summary.coversGenerated} capa(s) gerada(s). Capas de PDF são atualizadas em segundo plano.`,
+    });
+  };
+
   const handleExportBackup = async () => {
     if (!isTauri) return;
     setBackupError(null);
     setLastRestore(null);
     try {
+      if (isAndroid) {
+        setBackupBusy(true);
+        const summary = await tauriApi.pickAndExportBackupZip(backupIncludeBooks);
+        if (summary) {
+          setLastExport(summary);
+          showToast({
+            message: summary.includesBookFiles
+              ? `Backup completo exportado (${formatBytes(summary.sizeBytes)}, ${summary.includedBooksCount} obra(s)).`
+              : `Backup leve exportado (${formatBytes(summary.sizeBytes)}).`,
+          });
+        }
+        return;
+      }
+
+      const defaultName = backupIncludeBooks ? 'leitor-backup-completo.zip' : 'leitor-backup.zip';
       const targetPath = await save({
-        title: 'Exportar backup do Leitor',
-        defaultPath: 'leitor-backup.zip',
+        title: backupIncludeBooks
+          ? 'Exportar backup completo (com os livros)'
+          : 'Exportar backup leve (sem os livros)',
+        defaultPath: defaultName,
         filters: [{ name: 'Backup Leitor (ZIP)', extensions: ['zip'] }],
       });
       if (!targetPath) return;
       setBackupBusy(true);
-      const summary = await tauriApi.exportBackupZip(targetPath);
+      const summary = await tauriApi.exportBackupZip(targetPath, backupIncludeBooks);
       setLastExport(summary);
       showToast({
-        message: `Backup exportado (${formatBytes(summary.sizeBytes)}).`,
+        message: summary.includesBookFiles
+          ? `Backup completo exportado (${formatBytes(summary.sizeBytes)}, ${summary.includedBooksCount} obra(s)).`
+          : `Backup leve exportado (${formatBytes(summary.sizeBytes)}).`,
       });
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : String(err));
@@ -120,6 +156,10 @@ export function SettingsScreen() {
   const handlePickRestoreFile = async () => {
     if (!isTauri) return;
     setBackupError(null);
+    if (isAndroid) {
+      setConfirmAndroidRestore(true);
+      return;
+    }
     const selected = await open({
       title: 'Selecionar backup do Leitor (.zip)',
       multiple: false,
@@ -131,8 +171,37 @@ export function SettingsScreen() {
     }
   };
 
+  const finishRestore = async (summary: BackupRestoreSummary) => {
+    setLastRestore(summary);
+    await reloadSettings();
+    bumpLibrary();
+    await loadFolders();
+    const parts = [`${summary.booksCount} obra(s)`];
+    if (summary.booksFilesRestored > 0) parts.push(`${summary.booksFilesRestored} arquivo(s) restaurado(s)`);
+    if (summary.relinkedBooksCount > 0) parts.push(`${summary.relinkedBooksCount} religada(s) pelo hash`);
+    if (summary.missingBooksCount > 0) parts.push(`${summary.missingBooksCount} ausente(s)`);
+    showToast({ message: `Backup restaurado: ${parts.join(', ')}.` });
+  };
+
   const handleConfirmRestore = async () => {
-    if (!pendingRestorePath || !isTauri) return;
+    if (!isTauri) return;
+    if (isAndroid && confirmAndroidRestore) {
+      setConfirmAndroidRestore(false);
+      setBackupBusy(true);
+      setBackupError(null);
+      setLastExport(null);
+      try {
+        const summary = await tauriApi.pickAndRestoreBackupZip();
+        if (summary) await finishRestore(summary);
+      } catch (err) {
+        setBackupError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBackupBusy(false);
+      }
+      return;
+    }
+
+    if (!pendingRestorePath) return;
     const sourcePath = pendingRestorePath;
     setPendingRestorePath(null);
     setBackupBusy(true);
@@ -140,16 +209,7 @@ export function SettingsScreen() {
     setLastExport(null);
     try {
       const summary = await tauriApi.restoreBackupZip(sourcePath);
-      setLastRestore(summary);
-      await reloadSettings();
-      bumpLibrary();
-      await loadFolders();
-      showToast({
-        message:
-          summary.missingBooksCount > 0
-            ? `Backup restaurado (${summary.booksCount} obra(s), ${summary.missingBooksCount} arquivo(s) ausente(s) neste dispositivo).`
-            : `Backup restaurado com sucesso (${summary.booksCount} obra(s)).`,
-      });
+      await finishRestore(summary);
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -164,8 +224,6 @@ export function SettingsScreen() {
     { id: 'oled', label: dict.themes.oled },
     { id: 'custom', label: dict.themes.custom },
   ];
-
-  const customRatio = computeContrastRatio(settings.customTheme.text, settings.customTheme.bg);
 
   return (
     <div className="space-y-6">
@@ -191,52 +249,7 @@ export function SettingsScreen() {
           ))}
         </div>
 
-        {settings.themeId === 'custom' && (
-          <div className="flex flex-wrap items-center gap-4 rounded-[var(--radius-md)] border border-border bg-bg p-4 text-sm">
-            <label className="flex items-center gap-2">
-              {dict.themes.bgColor}
-              <input
-                type="color"
-                value={settings.customTheme.bg}
-                onChange={(e) =>
-                  void updateSettings({
-                    customTheme: { ...settings.customTheme, bg: e.target.value },
-                  })
-                }
-              />
-            </label>
-            <label className="flex items-center gap-2">
-              {dict.themes.textColor}
-              <input
-                type="color"
-                value={settings.customTheme.text}
-                onChange={(e) =>
-                  void updateSettings({
-                    customTheme: { ...settings.customTheme, text: e.target.value },
-                  })
-                }
-              />
-            </label>
-            <label className="flex items-center gap-2">
-              {dict.themes.accentColor}
-              <input
-                type="color"
-                value={settings.customTheme.accent}
-                onChange={(e) =>
-                  void updateSettings({
-                    customTheme: { ...settings.customTheme, accent: e.target.value },
-                  })
-                }
-              />
-            </label>
-            <span className={customRatio >= 4.5 ? 'font-medium text-success' : 'font-medium text-danger'}>
-              {formatMessage(
-                customRatio >= 4.5 ? dict.themes.wcagPass : dict.themes.wcagFail,
-                { ratio: customRatio.toFixed(2) },
-              )}
-            </span>
-          </div>
-        )}
+        <SavedAppearancesSection />
       </section>
 
       <section className="space-y-4 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
@@ -308,13 +321,27 @@ export function SettingsScreen() {
       <section className="space-y-4 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold">Pastas monitoradas</h2>
-          <button
-            type="button"
-            onClick={() => navigate('import')}
-            className="touch-target rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1.5 text-xs font-medium hover:bg-bg-subtle"
-          >
-            + Adicionar pasta
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!isTauri || reprocessingLibrary}
+              onClick={() => void handleReprocessLibrary()}
+              className="touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1.5 text-xs font-medium hover:bg-bg-subtle disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${reprocessingLibrary ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {reprocessingLibrary ? 'Reprocessando...' : 'Reprocessar títulos e capas'}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('import')}
+              className="touch-target rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1.5 text-xs font-medium hover:bg-bg-subtle"
+            >
+              + Adicionar pasta
+            </button>
+          </div>
         </div>
 
         {folders.length === 0 ? (
@@ -365,18 +392,68 @@ export function SettingsScreen() {
       <section className="space-y-4 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
         <h2 className="text-base font-semibold">Backup e Restauração</h2>
 
+        <fieldset className="grid gap-2.5 sm:grid-cols-2">
+          <legend className="mb-1 text-xs font-semibold text-text-muted">
+            O que incluir ao exportar
+          </legend>
+          <label
+            className={`flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border p-3 text-sm ${
+              !backupIncludeBooks ? 'border-accent bg-bg-subtle' : 'border-border bg-bg'
+            }`}
+          >
+            <input
+              type="radio"
+              name="backup-mode"
+              checked={!backupIncludeBooks}
+              onChange={() => setBackupIncludeBooks(false)}
+              className="mt-1 accent-[var(--accent-solid)]"
+            />
+            <span>
+              <span className="block font-medium text-text">Sem os livros (leve)</span>
+              <span className="text-xs text-text-muted">
+                Progresso, favoritos, notas, resenhas, grifos, desenhos, coleções, aparências e capas.
+              </span>
+            </span>
+          </label>
+          <label
+            className={`flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border p-3 text-sm ${
+              backupIncludeBooks ? 'border-accent bg-bg-subtle' : 'border-border bg-bg'
+            }`}
+          >
+            <input
+              type="radio"
+              name="backup-mode"
+              checked={backupIncludeBooks}
+              onChange={() => setBackupIncludeBooks(true)}
+              className="mt-1 accent-[var(--accent-solid)]"
+            />
+            <span>
+              <span className="block font-medium text-text">Com os livros (completo)</span>
+              <span className="text-xs text-text-muted">
+                Tudo acima + cópia dos arquivos das obras para levar entre desktop e mobile.
+              </span>
+            </span>
+          </label>
+        </fieldset>
+
         <div
           role="note"
           className="flex items-start gap-3 rounded-[var(--radius-md)] border border-warning bg-bg p-4 text-sm text-text"
         >
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
-          <p>
-            <strong>Aviso importante:</strong> este backup inclui apenas o banco SQLite
-            (biblioteca, progresso, favoritos, coleções, avaliações, resenhas e anotações), as
-            capas em cache e as configurações.{' '}
-            <strong>Os arquivos originais das obras (EPUB, PDF, MOBI, HQs etc.) não são incluídos</strong>{' '}
-            e devem ser mantidos separadamente.
-          </p>
+          {backupIncludeBooks ? (
+            <p>
+              <strong>Backup completo:</strong> inclui uma cópia dos arquivos originais disponíveis
+              (pode gerar um arquivo grande). Os originais no disco não são alterados.
+            </p>
+          ) : (
+            <p>
+              <strong>Aviso:</strong> os arquivos originais das obras não serão incluídos neste
+              backup. Ao restaurar em outro dispositivo, basta importar ou reescanear a pasta dos
+              seus livros — o app religa progresso, notas, grifos, desenhos e coleções
+              automaticamente pelo hash BLAKE3.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-3">
@@ -387,7 +464,11 @@ export function SettingsScreen() {
             className="touch-target inline-flex items-center gap-2 rounded-[var(--radius-md)] bg-accent-solid px-4 py-2 text-sm font-medium text-on-accent hover:opacity-90 disabled:opacity-45"
           >
             <Archive className="h-4 w-4" aria-hidden="true" />
-            {backupBusy ? 'Processando...' : 'Exportar backup (.zip)'}
+            {backupBusy
+              ? 'Processando...'
+              : backupIncludeBooks
+                ? 'Exportar backup completo (.zip)'
+                : 'Exportar backup (.zip)'}
           </button>
           <button
             type="button"
@@ -400,7 +481,7 @@ export function SettingsScreen() {
           </button>
         </div>
 
-        {pendingRestorePath && (
+        {(pendingRestorePath || confirmAndroidRestore) && (
           <div
             role="alertdialog"
             aria-label="Confirmar restauração de backup"
@@ -408,14 +489,25 @@ export function SettingsScreen() {
           >
             <p className="font-semibold text-text">Confirmar restauração?</p>
             <p className="text-text-muted">
-              A biblioteca, o progresso, as anotações, as capas e as configurações atuais serão
-              substituídos pelo conteúdo de <code className="break-all">{pendingRestorePath}</code>.
-              Os arquivos originais no disco não serão alterados.
+              A biblioteca, o progresso, as anotações, as coleções, as capas e as aparências atuais
+              serão substituídos pelo backup
+              {pendingRestorePath ? (
+                <>
+                  {' '}
+                  de <code className="break-all">{pendingRestorePath}</code>
+                </>
+              ) : (
+                ' selecionado'
+              )}
+              . Os arquivos originais no disco não serão alterados.
             </p>
             <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPendingRestorePath(null)}
+                onClick={() => {
+                  setPendingRestorePath(null);
+                  setConfirmAndroidRestore(false);
+                }}
                 className="touch-target rounded-[var(--radius-sm)] border border-border bg-bg-elevated px-3 py-1.5 text-xs font-medium hover:bg-bg-subtle"
               >
                 Cancelar
@@ -425,7 +517,7 @@ export function SettingsScreen() {
                 onClick={() => void handleConfirmRestore()}
                 className="touch-target rounded-[var(--radius-sm)] bg-accent-solid px-4 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
               >
-                Restaurar agora
+                {isAndroid ? 'Escolher arquivo e restaurar' : 'Restaurar agora'}
               </button>
             </div>
           </div>
@@ -440,31 +532,43 @@ export function SettingsScreen() {
         {lastExport && (
           <p className="text-xs text-success">
             Último backup exportado ({formatBytes(lastExport.sizeBytes)}): {lastExport.booksCount}{' '}
-            obra(s), {lastExport.annotationsCount} anotação(ões) e {lastExport.coversCount} capa(s)
+            obra(s), {lastExport.annotationsCount} anotação(ões), {lastExport.coversCount} capa(s)
+            {lastExport.includesBookFiles
+              ? ` e ${lastExport.includedBooksCount} arquivo(s) de obra`
+              : ' (sem arquivos das obras)'}{' '}
             em <code className="break-all">{lastExport.outputPath}</code>.
           </p>
         )}
 
         {lastRestore && (
-          <p className="text-xs text-success">
-            Restauração concluída (esquema v{lastRestore.schemaVersion}): {lastRestore.booksCount}{' '}
-            obra(s), {lastRestore.annotationsCount} anotação(ões) e {lastRestore.coversRestored}{' '}
-            capa(s) restaurada(s).
+          <div className="space-y-1 text-xs text-success">
+            <p>
+              Restauração concluída (esquema v{lastRestore.schemaVersion}): {lastRestore.booksCount}{' '}
+              obra(s), {lastRestore.annotationsCount} anotação(ões), {lastRestore.coversRestored}{' '}
+              capa(s)
+              {lastRestore.booksFilesRestored > 0
+                ? `, ${lastRestore.booksFilesRestored} arquivo(s) extraído(s)`
+                : ''}
+              {lastRestore.relinkedBooksCount > 0
+                ? `, ${lastRestore.relinkedBooksCount} religada(s) pelo hash`
+                : ''}
+              .
+            </p>
             {lastRestore.missingBooksCount > 0 && (
-              <span className="block pt-1 font-medium text-warning">
+              <p className="font-medium text-warning">
                 {lastRestore.missingBooksCount} arquivo(s) não foram encontrados neste dispositivo —
-                use &ldquo;Relocalizar arquivo&rdquo; na tela de detalhes da obra se eles mudaram de
-                pasta.
-              </span>
+                importe ou reescaneie a pasta dos livros para religá-los automaticamente pelo hash,
+                ou use &ldquo;Relocalizar arquivo&rdquo; nos detalhes da obra.
+              </p>
             )}
-          </p>
+          </div>
         )}
       </section>
 
       <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
         <h2 className="text-base font-semibold">Sobre e Diagnóstico</h2>
         <p className="text-sm text-text-muted">
-          Leitor v0.1.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
+          Leitor v0.2.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
           são alterados). Licenças permissivas (zero AGPL). Distribuição via GitHub Releases.
         </p>
         <div className="flex flex-wrap gap-2 pt-2">

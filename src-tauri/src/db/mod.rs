@@ -17,7 +17,9 @@ use uuid::Uuid;
 
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_soft_delete_books.sql");
-pub const LATEST_SCHEMA_VERSION: i64 = 2;
+const MIGRATION_0003: &str = include_str!("../../migrations/0003_annotation_rects.sql");
+const MIGRATION_0004: &str = include_str!("../../migrations/0004_book_metadata_edited.sql");
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -148,6 +150,20 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> Result<(), DbError> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(MIGRATION_0002)?;
         tx.execute_batch("PRAGMA user_version = 2;")?;
+        tx.commit()?;
+    }
+
+    if current_version < 3 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(MIGRATION_0003)?;
+        tx.execute_batch("PRAGMA user_version = 3;")?;
+        tx.commit()?;
+    }
+
+    if current_version < 4 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(MIGRATION_0004)?;
+        tx.execute_batch("PRAGMA user_version = 4;")?;
         tx.commit()?;
     }
 
@@ -292,9 +308,12 @@ impl Database {
         }
     }
 
-    /// Reconcilia a disponibilidade de arquivos locais após restaurar um backup.
+    /// Reconcilia a disponibilidade de arquivos locais/SAF após restaurar um backup.
     /// Retorna `(total_books, annotations_count, missing_books_count)`.
-    pub fn reconcile_local_file_availability(&self) -> Result<(usize, usize, usize), DbError> {
+    pub fn reconcile_local_file_availability(
+        &self,
+        app: Option<&tauri::AppHandle>,
+    ) -> Result<(usize, usize, usize), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         let mut stmt = conn.prepare(
             "SELECT id, source_uri FROM books WHERE deleted_at IS NULL",
@@ -311,10 +330,24 @@ impl Database {
         let mut missing_count = 0usize;
 
         for (id, source_uri) in rows {
-            if source_uri.starts_with("content://") || source_uri.starts_with("file://") {
-                continue;
-            }
-            let exists = Path::new(&source_uri).exists();
+            let is_saf = source_uri.starts_with("content://")
+                || source_uri.trim_start().starts_with('{');
+            let exists = if is_saf {
+                #[cfg(target_os = "android")]
+                {
+                    crate::fs_platform::open_source_file(app, &source_uri).is_ok()
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = app;
+                    false
+                }
+            } else if source_uri.starts_with("file://") {
+                false
+            } else {
+                Path::new(&source_uri).exists()
+            };
+
             let next_status = if exists { "available" } else { "missing" };
             if !exists {
                 missing_count += 1;
@@ -749,15 +782,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn migration_sets_schema_version_v2_and_wal() {
+    fn migration_sets_schema_version_v4_and_wal() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Database::open_file(&dir.path().join("leitor.db")).expect("open db");
-        assert_eq!(db.schema_version().expect("version"), 2);
+        assert_eq!(db.schema_version().expect("version"), 4);
         assert_eq!(db.journal_mode().expect("journal").to_lowercase(), "wal");
     }
 
     #[test]
-    fn migrates_from_v1_to_v2_preserving_existing_books() {
+    fn migrates_from_v1_to_v4_preserving_existing_books() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("legacy_v1.db");
         {
@@ -775,8 +808,8 @@ pub(crate) mod tests {
             .expect("insert v1 row");
         }
 
-        let db = Database::open_file(&db_path).expect("upgrade to v2");
-        assert_eq!(db.schema_version().expect("v2"), 2);
+        let db = Database::open_file(&db_path).expect("upgrade to v4");
+        assert_eq!(db.schema_version().expect("v4"), 4);
         let source = db.get_book_source("id-1").expect("preserved row");
         assert_eq!(source.title, "O Cortiço");
     }

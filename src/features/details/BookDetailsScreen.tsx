@@ -5,12 +5,16 @@ import {
   ArrowLeft,
   Bookmark,
   BookOpen,
+  Check,
   Download,
   FolderPlus,
   FolderSearch,
   Heart,
   Highlighter,
+  Pencil,
+  Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import { tauriApi } from '@/services/tauriApi';
 import { useAppStore } from '@/state/useAppStore';
@@ -44,6 +48,13 @@ export function BookDetailsScreen() {
   const [reviewText, setReviewText] = useState('');
   const [reviewDirty, setReviewDirty] = useState(false);
   const [savingReview, setSavingReview] = useState(false);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editAuthor, setEditAuthor] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [creatingCol, setCreatingCol] = useState(false);
+  const [newColName, setNewColName] = useState('');
+  const [colError, setColError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -136,6 +147,36 @@ export function BookDetailsScreen() {
     bumpLibrary();
   };
 
+  const handleStartEditMeta = () => {
+    setEditTitle(book.title);
+    setEditAuthor(book.author ?? '');
+    setEditingMeta(true);
+  };
+
+  const handleSaveMeta = async () => {
+    const cleanTitle = editTitle.trim();
+    if (!cleanTitle) {
+      showToast({ message: 'O título da obra não pode ficar vazio.' });
+      return;
+    }
+    setSavingMeta(true);
+    try {
+      const updatedBook = await tauriApi.updateBookMetadata(
+        book.id,
+        cleanTitle,
+        editAuthor.trim() || null,
+      );
+      setDetails((prev) => (prev ? { ...prev, book: updatedBook } : prev));
+      setEditingMeta(false);
+      bumpLibrary();
+      showToast({ message: 'Título e autor atualizados.' });
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
   const handleChangeMedia = async (next: MediaType) => {
     await tauriApi.updateBookMediaType(book.id, next);
     setDetails((prev) => (prev ? { ...prev, book: { ...prev.book, mediaType: next } } : prev));
@@ -158,6 +199,26 @@ export function BookDetailsScreen() {
       );
     }
     bumpLibrary();
+  };
+
+  const handleCreateAndLinkCollection = async () => {
+    const trimmed = newColName.trim();
+    if (!trimmed) return;
+    setColError(null);
+    try {
+      const created = await tauriApi.createCollection(trimmed);
+      await tauriApi.addBookToCollection(created.id, book.id);
+      setCollections((prev) => [...prev, { ...created, bookCount: 1 }]);
+      setDetails((prev) =>
+        prev ? { ...prev, collectionIds: [...prev.collectionIds, created.id] } : prev,
+      );
+      setNewColName('');
+      setCreatingCol(false);
+      bumpLibrary();
+      showToast({ message: `Coleção "${created.name}" criada e vinculada à obra.` });
+    } catch (err) {
+      setColError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveRatingImmediate = async (nextRating: number | null) => {
@@ -300,11 +361,88 @@ export function BookDetailsScreen() {
 
         <div className="min-w-0 space-y-6">
           <header className="space-y-2">
-            <h1 className="text-2xl font-semibold text-text sm:text-3xl">{book.title}</h1>
-            <p className="text-base text-text-muted">
-              {book.author ?? 'Autor desconhecido'}
-              {book.series ? ` · ${book.series}${book.seriesIndex ? ` #${book.seriesIndex}` : ''}` : ''}
-            </p>
+            {editingMeta ? (
+              <form
+                className="space-y-3 rounded-[var(--radius-md)] border border-border bg-bg-elevated p-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveMeta();
+                }}
+              >
+                <div className="space-y-1">
+                  <label htmlFor="edit-book-title" className="text-xs font-medium text-text-muted">
+                    Título
+                  </label>
+                  <input
+                    id="edit-book-title"
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setEditingMeta(false);
+                    }}
+                    className="touch-target w-full rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-2 text-sm text-text"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="edit-book-author" className="text-xs font-medium text-text-muted">
+                    Autor
+                  </label>
+                  <input
+                    id="edit-book-author"
+                    type="text"
+                    value={editAuthor}
+                    placeholder="Autor desconhecido"
+                    onChange={(e) => setEditAuthor(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setEditingMeta(false);
+                    }}
+                    className="touch-target w-full rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-2 text-sm text-text placeholder:text-text-muted"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={savingMeta || !editTitle.trim()}
+                    className="touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-accent-solid px-4 py-2 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    {savingMeta ? 'Salvando...' : 'Salvar'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingMeta}
+                    onClick={() => setEditingMeta(false)}
+                    className="touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-bg px-3.5 py-2 text-xs font-medium text-text hover:bg-bg-subtle"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <h1 className="min-w-0 flex-1 text-2xl font-semibold text-text sm:text-3xl">
+                    {book.title}
+                  </h1>
+                  <button
+                    type="button"
+                    onClick={handleStartEditMeta}
+                    aria-label="Editar título e autor"
+                    className="touch-target inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-muted hover:bg-bg-subtle hover:text-text"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    Editar
+                  </button>
+                </div>
+                <p className="text-base text-text-muted">
+                  {book.author ?? 'Autor desconhecido'}
+                  {book.series ? ` · ${book.series}${book.seriesIndex ? ` #${book.seriesIndex}` : ''}` : ''}
+                </p>
+              </>
+            )}
             <p className="text-xs text-text-muted">
               {book.format.toUpperCase()} · {formatSize(book.fileSize)}
               {book.language ? ` · ${book.language}` : ''}
@@ -416,13 +554,76 @@ export function BookDetailsScreen() {
           )}
 
           <section className="space-y-2 border-t border-border pt-4">
-            <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted">
-              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              Coleções
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted">
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                Coleções
+              </h2>
+              {!creatingCol && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingCol(true);
+                    setColError(null);
+                  }}
+                  className="touch-target inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text hover:bg-bg-subtle"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Nova coleção
+                </button>
+              )}
+            </div>
+
+            {creatingCol && (
+              <div className="space-y-1.5">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCreateAndLinkCollection();
+                  }}
+                  className="flex flex-wrap gap-2"
+                >
+                  <input
+                    type="text"
+                    value={newColName}
+                    onChange={(e) => {
+                      setNewColName(e.target.value);
+                      if (colError) setColError(null);
+                    }}
+                    placeholder="Nome da nova coleção..."
+                    aria-label="Nome da nova coleção"
+                    className="h-10 min-w-[180px] flex-1 rounded-[var(--radius-sm)] border border-border bg-bg-elevated px-3 text-xs text-text"
+                    autoFocus
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newColName.trim()}
+                    className="touch-target rounded-[var(--radius-sm)] bg-accent-solid px-3 text-xs font-semibold text-on-accent disabled:opacity-45"
+                  >
+                    Criar e adicionar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingCol(false);
+                      setColError(null);
+                    }}
+                    className="touch-target rounded-[var(--radius-sm)] border border-border px-3 text-xs text-text-muted hover:bg-bg-subtle"
+                  >
+                    Cancelar
+                  </button>
+                </form>
+                {colError && (
+                  <p role="alert" className="text-xs font-medium text-danger">
+                    {colError}
+                  </p>
+                )}
+              </div>
+            )}
+
             {collections.length === 0 ? (
               <p className="text-xs text-text-muted">
-                Nenhuma coleção criada ainda. Gerencie coleções na aba lateral.
+                Nenhuma coleção criada ainda. Clique em &ldquo;Nova coleção&rdquo; para criar uma.
               </p>
             ) : (
               <div className="flex flex-wrap gap-2">

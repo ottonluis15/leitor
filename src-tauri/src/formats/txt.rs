@@ -153,6 +153,10 @@ fn split_into_chapters(text: &str) -> Vec<TxtChapter> {
 /// dividindo em capítulos/blocos semânticos para o motor refluível (`foliate-js`).
 pub fn read_txt_document(path: &Path) -> Result<TxtDocument, TxtError> {
     let file = File::open(path)?;
+    read_txt_document_from_file(file)
+}
+
+pub fn read_txt_document_from_file(file: File) -> Result<TxtDocument, TxtError> {
     let mut bytes = Vec::new();
     file.take(MAX_TXT_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)?;
