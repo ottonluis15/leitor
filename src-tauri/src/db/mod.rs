@@ -1,6 +1,7 @@
 pub mod annotations;
 pub mod books;
 pub mod collections;
+pub mod dictionary;
 pub mod imports;
 pub mod reader;
 pub mod reviews;
@@ -19,7 +20,8 @@ const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_soft_delete_books.sql");
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_annotation_rects.sql");
 const MIGRATION_0004: &str = include_str!("../../migrations/0004_book_metadata_edited.sql");
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+const MIGRATION_0005: &str = include_str!("../../migrations/0005_dictionary_history.sql");
+pub const LATEST_SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -164,6 +166,13 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> Result<(), DbError> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(MIGRATION_0004)?;
         tx.execute_batch("PRAGMA user_version = 4;")?;
+        tx.commit()?;
+    }
+
+    if current_version < 5 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(MIGRATION_0005)?;
+        tx.execute_batch("PRAGMA user_version = 5;")?;
         tx.commit()?;
     }
 
@@ -782,15 +791,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn migration_sets_schema_version_v4_and_wal() {
+    fn migration_sets_schema_version_v5_and_wal() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Database::open_file(&dir.path().join("leitor.db")).expect("open db");
-        assert_eq!(db.schema_version().expect("version"), 4);
+        assert_eq!(db.schema_version().expect("version"), 5);
         assert_eq!(db.journal_mode().expect("journal").to_lowercase(), "wal");
     }
 
     #[test]
-    fn migrates_from_v1_to_v4_preserving_existing_books() {
+    fn migrates_from_v1_to_v5_preserving_existing_books() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("legacy_v1.db");
         {
@@ -808,8 +817,8 @@ pub(crate) mod tests {
             .expect("insert v1 row");
         }
 
-        let db = Database::open_file(&db_path).expect("upgrade to v4");
-        assert_eq!(db.schema_version().expect("v4"), 4);
+        let db = Database::open_file(&db_path).expect("upgrade to v5");
+        assert_eq!(db.schema_version().expect("v5"), 5);
         let source = db.get_book_source("id-1").expect("preserved row");
         assert_eq!(source.title, "O Cortiço");
     }

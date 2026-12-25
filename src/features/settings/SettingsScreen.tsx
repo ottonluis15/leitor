@@ -5,6 +5,7 @@ import {
   Archive,
   FlaskConical,
   FolderSync,
+  Keyboard,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -14,6 +15,8 @@ import { detectBookPlatform } from '@/services/bookProtocol';
 import { tauriApi } from '@/services/tauriApi';
 import { useAppStore } from '@/state/useAppStore';
 import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
+import { ShortcutsModal } from '@/features/reader/ShortcutsModal';
+import { DictionarySettingsSection } from './DictionarySettingsSection';
 import type { ThemeId } from '@/styles/themes';
 import type {
   BackupExportSummary,
@@ -46,6 +49,7 @@ export function SettingsScreen() {
   const [folders, setFolders] = useState<WatchedFolderRecord[]>([]);
   const [busyFolderId, setBusyFolderId] = useState<string | null>(null);
   const [backupIncludeBooks, setBackupIncludeBooks] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [lastExport, setLastExport] = useState<BackupExportSummary | null>(null);
   const [lastRestore, setLastRestore] = useState<BackupRestoreSummary | null>(null);
@@ -565,13 +569,23 @@ export function SettingsScreen() {
         )}
       </section>
 
+      <DictionarySettingsSection />
+
       <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
         <h2 className="text-base font-semibold">Sobre e Diagnóstico</h2>
         <p className="text-sm text-text-muted">
-          Leitor v0.2.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
+          Leitor v0.3.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
           são alterados). Licenças permissivas (zero AGPL). Distribuição via GitHub Releases.
         </p>
         <div className="flex flex-wrap gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="touch-target inline-flex items-center gap-2 rounded-[var(--radius-md)] border border-border bg-bg px-4 py-2 text-sm font-medium hover:bg-bg-subtle"
+          >
+            <Keyboard className="h-4 w-4 text-accent-text" aria-hidden="true" />
+            Atalhos de teclado
+          </button>
           <button
             type="button"
             onClick={() => navigate('poc')}
@@ -589,6 +603,8 @@ export function SettingsScreen() {
           </button>
         </div>
       </section>
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

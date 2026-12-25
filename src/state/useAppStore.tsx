@@ -37,10 +37,13 @@ export const DEFAULT_READER_PREFS: ReaderPreferences = {
   pageTurnAnimation: true,
   fontFamily: 'literata',
   fontSizePx: 18,
+  fontWeight: 400,
   lineHeight: 1.65,
   marginSize: 'medium',
   textAlign: 'left',
   defaultMangaRtl: true,
+  brightness: 1,
+  lightTemperature: 0,
 };
 
 const DEFAULT_SETTINGS: AppSettings = {

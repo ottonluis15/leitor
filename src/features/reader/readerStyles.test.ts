@@ -10,6 +10,7 @@ describe('readerStyles', () => {
         ...DEFAULT_READER_PREFS,
         fontFamily: 'literata',
         fontSizePx: 22,
+        fontWeight: 500,
         lineHeight: 1.8,
         marginSize: 'large',
         textAlign: 'justify',
@@ -20,6 +21,7 @@ describe('readerStyles', () => {
     expect(css).toContain('background: #000000');
     expect(css).toContain('color: #CFCFCF');
     expect(css).toContain('font-size: 22px');
+    expect(css).toContain('font-weight: 500');
     expect(css).toContain('line-height: 1.8');
     expect(css).toContain('text-align: justify');
     expect(css).toContain('literata-latin-wght-normal.woff2');

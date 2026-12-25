@@ -28,7 +28,7 @@ export function SidebarDesktop() {
   return (
     <aside
       aria-label="Navegação principal"
-      className={`flex h-full shrink-0 flex-col border-r border-border bg-bg-elevated transition-[width] duration-200 ${
+      className={`flex h-full shrink-0 flex-col border-r border-border bg-bg-elevated pb-[var(--safe-bottom)] pl-[var(--safe-left)] pt-[var(--safe-top)] transition-[width] duration-200 ${
         collapsed ? 'w-[72px]' : 'w-[240px]'
       }`}
     >

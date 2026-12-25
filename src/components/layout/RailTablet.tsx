@@ -17,7 +17,7 @@ export function RailTablet() {
   return (
     <aside
       aria-label="Navegação principal"
-      className="flex h-full w-16 shrink-0 flex-col items-center border-r border-border bg-bg-elevated py-3"
+      className="flex h-full w-[calc(64px+var(--safe-left))] shrink-0 flex-col items-center border-r border-border bg-bg-elevated pb-[calc(12px+var(--safe-bottom))] pl-[var(--safe-left)] pt-[calc(12px+var(--safe-top))]"
     >
       <span
         className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-[var(--radius-md)] bg-accent-solid text-on-accent"

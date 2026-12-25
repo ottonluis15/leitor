@@ -30,6 +30,12 @@
   /* Alvo mínimo de toque */
   --touch-min: 44px;
 
+  /* Área segura (sobrescrita nativamente no Android via __LEITOR_SET_SAFE_AREA__) */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
   /* Tema padrão (Branco) — sobrescrito dinamicamente via data-theme / CSS vars */
   --bg: #ffffff;
   --bg-elevated: #f7f7f6;

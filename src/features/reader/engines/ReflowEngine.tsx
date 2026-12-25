@@ -21,6 +21,7 @@ import { computeContrastRatio, type ThemePalette } from '@/styles/themes';
 import { PageInkOverlay } from '@/components/annotations/PageInkOverlay';
 import type { AnnotationItem, BookItem, ReaderFlowMode, ReaderPreferences } from '@/types/domain';
 import type { TextSelectionInfo } from '@/components/annotations/HighlightPopover';
+import { computeVisibleTapRatio, flattenToc } from '../readerProgress';
 import { buildReflowCss } from '../readerStyles';
 import { createTxtFoliateBook, type TxtFoliateBook } from '../txtBookAdapter';
 import type { ReaderHandle, ReaderLocation, ReaderSearchHit, TocItem } from '../readerTypes';
@@ -30,7 +31,9 @@ interface ReflowEngineProps {
   palette: ThemePalette;
   prefs: ReaderPreferences;
   flowMode: ReaderFlowMode;
+  doublePage?: boolean;
   initialLocator: string | null;
+  initialPercentage?: number | null;
   annotations: AnnotationItem[];
   onLocationChange: (loc: ReaderLocation) => void;
   onTocLoaded: (toc: TocItem[]) => void;
@@ -38,16 +41,76 @@ interface ReflowEngineProps {
   onSideTap: (side: 'left' | 'right') => void;
   onTextSelected?: (selection: TextSelectionInfo | null) => void;
   onAnnotationClick?: (annotation: AnnotationItem) => void;
+  onKeyDown?: (event: KeyboardEvent) => void;
+  onDoubleTapZoom?: (dir: 'in' | 'out') => void;
 }
 
-function mapTocItems(items: Array<{ label: string; href: string; subitems?: unknown[] }> = []): TocItem[] {
-  return items.map((item) => ({
-    label: item.label,
-    href: item.href,
-    subitems: Array.isArray(item.subitems)
-      ? mapTocItems(item.subitems as Array<{ label: string; href: string; subitems?: unknown[] }>)
-      : undefined,
-  }));
+const MAX_SINGLE_GET_BYTES = 60 * 1024 * 1024;
+const RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
+
+async function fetchRawBookBlob(url: string, knownFileSize: number): Promise<Blob> {
+  if (knownFileSize <= 0 || knownFileSize <= MAX_SINGLE_GET_BYTES) {
+    const res = await fetch(url);
+    if (res.ok) return res.blob();
+    if (res.status !== 416) {
+      throw new Error(`Falha ao carregar arquivo (${res.status})`);
+    }
+  }
+
+  // Fallback em chunks HTTP 206 Range para arquivos > 60 MB (limite do protocolo book://)
+  const head = await fetch(url, { method: 'HEAD' });
+  const totalLen = Number(head.headers.get('content-length') ?? knownFileSize);
+  if (!Number.isFinite(totalLen) || totalLen <= 0) {
+    throw new Error('Não foi possível determinar o tamanho do arquivo.');
+  }
+
+  const parts: BlobPart[] = [];
+  for (let start = 0; start < totalLen; start += RANGE_CHUNK_BYTES) {
+    const end = Math.min(totalLen - 1, start + RANGE_CHUNK_BYTES - 1);
+    const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+    if (!res.ok && res.status !== 206) {
+      throw new Error(`Falha ao baixar bloco ${start}-${end} (${res.status})`);
+    }
+    parts.push(await res.arrayBuffer());
+  }
+  return new Blob(parts);
+}
+
+function mapTocItems(
+  items: Array<{ label: string; href: string; subitems?: unknown[] }> = [],
+  totalCountRef = { idx: 0 },
+  estimatedTotal = 1,
+): TocItem[] {
+  return items.map((item) => {
+    const currentIdx = totalCountRef.idx;
+    totalCountRef.idx += 1;
+    const subitems = Array.isArray(item.subitems)
+      ? mapTocItems(
+          item.subitems as Array<{ label: string; href: string; subitems?: unknown[] }>,
+          totalCountRef,
+          estimatedTotal,
+        )
+      : undefined;
+    return {
+      label: item.label,
+      href: item.href,
+      fraction: estimatedTotal > 0 ? currentIdx / estimatedTotal : null,
+      subitems,
+    };
+  });
+}
+
+function countTocNodes(
+  items: Array<{ subitems?: unknown[] }> = [],
+): number {
+  let total = 0;
+  for (const item of items) {
+    total += 1;
+    if (Array.isArray(item.subitems)) {
+      total += countTocNodes(item.subitems as Array<{ subitems?: unknown[] }>);
+    }
+  }
+  return total;
 }
 
 export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function ReflowEngine(
@@ -56,7 +119,9 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     palette,
     prefs,
     flowMode,
+    doublePage = false,
     initialLocator,
+    initialPercentage = null,
     annotations,
     onLocationChange,
     onTocLoaded,
@@ -64,15 +129,20 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onSideTap,
     onTextSelected,
     onAnnotationClick,
+    onKeyDown,
+    onDoubleTapZoom,
   },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<View | null>(null);
   const txtBookRef = useRef<TxtFoliateBook | null>(null);
+  const flatTocRef = useRef<TocItem[]>([]);
   const lastLocRef = useRef<ReaderLocation | null>(null);
   const appliedHighlightsRef = useRef<Set<string>>(new Set());
   const lastSelectionAtRef = useRef(0);
+  const lastTouchDragAtRef = useRef(0);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const systemReduced = useReducedMotion();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +155,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onSideTap,
     onTextSelected,
     onAnnotationClick,
+    onKeyDown,
+    onDoubleTapZoom,
     annotations,
   });
   useEffect(() => {
@@ -95,9 +167,29 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       onSideTap,
       onTextSelected,
       onAnnotationClick,
+      onKeyDown,
+      onDoubleTapZoom,
       annotations,
     };
   });
+
+  const navigateChapter = (delta: -1 | 1) => {
+    const view = viewRef.current;
+    const flat = flatTocRef.current;
+    if (!view || flat.length === 0) return;
+    const currentHref = lastLocRef.current?.chapterHref;
+    const currentIdx = currentHref ? flat.findIndex((i) => i.href === currentHref) : -1;
+    const targetIdx =
+      currentIdx >= 0
+        ? Math.max(0, Math.min(flat.length - 1, currentIdx + delta))
+        : delta > 0
+          ? 0
+          : flat.length - 1;
+    const target = flat[targetIdx];
+    if (target?.href) {
+      void view.goTo(target.href);
+    }
+  };
 
   useImperativeHandle(ref, () => ({
     prev: () => {
@@ -106,8 +198,30 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     next: () => {
       void viewRef.current?.next();
     },
+    prevChapter: () => navigateChapter(-1),
+    nextChapter: () => navigateChapter(1),
+    goToPage: (page: number) => {
+      const view = viewRef.current;
+      const total = lastLocRef.current?.totalPages;
+      if (!view) return;
+      if (total && total > 1) {
+        const clamped = Math.max(1, Math.min(total, page));
+        void view.goToFraction((clamped - 1) / (total - 1));
+      } else {
+        void view.goToFraction(0);
+      }
+    },
     goToLocator: (locator: string) => {
-      void viewRef.current?.goTo(locator);
+      const view = viewRef.current;
+      if (!view) return;
+      if (locator.startsWith('fraction:')) {
+        const frac = Number.parseFloat(locator.slice('fraction:'.length));
+        if (Number.isFinite(frac)) {
+          void view.goToFraction(Math.max(0, Math.min(1, frac)));
+          return;
+        }
+      }
+      void view.goTo(locator);
     },
     goToFraction: (fraction: number) => {
       void viewRef.current?.goToFraction(Math.max(0, Math.min(1, fraction)));
@@ -144,6 +258,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     const host = hostRef.current;
     if (!host) return;
     let cancelled = false;
+    let loadedBook: { destroy?: () => void } | null = null;
 
     const view = document.createElement('foliate-view') as View;
     view.style.width = '100%';
@@ -155,14 +270,25 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
 
     const handleRelocate = (ev: Event) => {
       const detail = (ev as CustomEvent<FoliateRelocateDetail>).detail;
-      const pct = Math.max(0, Math.min(100, (detail.fraction ?? 0) * 100));
+      const frac = Math.max(0, Math.min(1, detail.fraction ?? 0));
+      const pct = frac * 100;
+      const sectionMeta = (
+        detail as FoliateRelocateDetail & { section?: { current: number; total: number } }
+      ).section;
+      const sectionFrac =
+        sectionMeta && sectionMeta.total > 0
+          ? ((sectionMeta.current + 1) / sectionMeta.total) * 100
+          : null;
       const loc: ReaderLocation = {
         locatorType: 'cfi',
-        locatorValue: detail.cfi ?? String(detail.fraction ?? 0),
+        locatorValue: detail.cfi ?? `fraction:${frac.toFixed(5)}`,
         chapterTitle: detail.tocItem?.label ?? null,
+        chapterHref: detail.tocItem?.href ?? null,
+        chapterProgress: sectionFrac,
         currentPage: detail.location?.current !== undefined ? detail.location.current + 1 : null,
         totalPages: detail.location?.total ?? null,
         percentage: pct,
+        fallbackFraction: frac,
       };
       lastLocRef.current = loc;
       setCurrentLocatorKey(loc.locatorValue || 'page-1');
@@ -220,7 +346,6 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         const x = left + rect.width / 2;
         const y = top;
 
-        // Contexto antes/depois (TextQuoteSelector)
         const containerText = range.commonAncestorContainer.textContent ?? '';
         const foundIdx = containerText.indexOf(quoteExact);
         const quotePrefix = foundIdx > 0 ? containerText.slice(Math.max(0, foundIdx - 32), foundIdx) : '';
@@ -249,24 +374,90 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         });
       };
 
+      // Encaminha atalhos de teclado de dentro do iframe para o handler unificado do leitor.
+      doc.addEventListener('keydown', (keyEv: KeyboardEvent) => {
+        callbacksRef.current.onKeyDown?.(keyEv);
+      });
+
+      let touchStartX = 0;
+      let touchStartY = 0;
+      let touchMoved = false;
+
+      doc.addEventListener(
+        'touchstart',
+        (te: TouchEvent) => {
+          const t = te.touches[0];
+          if (t) {
+            touchStartX = t.clientX;
+            touchStartY = t.clientY;
+            touchMoved = false;
+          }
+        },
+        { passive: true },
+      );
+
+      doc.addEventListener(
+        'touchmove',
+        (te: TouchEvent) => {
+          const t = te.touches[0];
+          if (t && Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 12) {
+            touchMoved = true;
+            lastTouchDragAtRef.current = performance.now();
+          }
+        },
+        { passive: true },
+      );
+
       doc.addEventListener('mouseup', () => {
         window.setTimeout(emitSelection, 20);
       });
-      doc.addEventListener('touchend', () => {
+
+      doc.addEventListener('touchend', (te: TouchEvent) => {
+        if (touchMoved) {
+          lastTouchDragAtRef.current = performance.now();
+          return;
+        }
         window.setTimeout(emitSelection, 60);
+
+        const changed = te.changedTouches[0];
+        if (!changed) return;
+        const now = performance.now();
+        const prevTap = lastTapRef.current;
+        if (
+          prevTap &&
+          now - prevTap.time < 290 &&
+          Math.hypot(changed.clientX - prevTap.x, changed.clientY - prevTap.y) < 30
+        ) {
+          lastTapRef.current = null;
+          lastTouchDragAtRef.current = now;
+          callbacksRef.current.onDoubleTapZoom?.('in');
+        } else {
+          lastTapRef.current = { time: now, x: changed.clientX, y: changed.clientY };
+        }
       });
 
       doc.addEventListener('click', (clickEv: MouseEvent) => {
         const target = clickEv.target as HTMLElement | null;
         if (target?.closest('a')) return;
-        // Ignora click residual logo após soltar o mouse/dedo em uma seleção.
-        if (performance.now() - lastSelectionAtRef.current < 320) return;
+        // Ignora click residual logo após seleção ou gesto de swipe/toque do paginator.
+        const now = performance.now();
+        if (now - lastSelectionAtRef.current < 320) return;
+        if (now - lastTouchDragAtRef.current < 360) return;
         const selection = doc.defaultView?.getSelection()?.toString() ?? '';
         if (selection.trim().length > 0) return;
 
         callbacksRef.current.onTextSelected?.(null);
-        const w = doc.defaultView?.innerWidth || window.innerWidth;
-        const ratio = clickEv.clientX / Math.max(w, 1);
+
+        // Coordenada relativa ao container VISÍVEL (nunca ao innerWidth expandido do iframe!).
+        const hostRect = hostRef.current?.getBoundingClientRect();
+        const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+        const ratio = computeVisibleTapRatio(
+          clickEv.clientX,
+          frameRect?.left ?? 0,
+          hostRect?.left ?? 0,
+          hostRect?.width || window.innerWidth,
+        );
+
         if (ratio < 0.25) callbacksRef.current.onSideTap('left');
         else if (ratio > 0.75) callbacksRef.current.onSideTap('right');
         else callbacksRef.current.onCenterTap();
@@ -301,15 +492,11 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           };
           foliateBook = await new EPUB(loader).init();
         } else if (book.format === 'mobi' || book.format === 'azw3') {
-          const res = await fetch(buildRawBookUrl(book.id));
-          if (!res.ok) throw new Error(`Falha ao carregar ${book.format.toUpperCase()} (${res.status})`);
-          const blob = await res.blob();
+          const blob = await fetchRawBookBlob(buildRawBookUrl(book.id), book.fileSize);
           const file = new File([blob], book.fileName);
           foliateBook = await new MOBI({ unzlib: unzlibSync }).open(file);
         } else if (book.format === 'fb2') {
-          const res = await fetch(buildRawBookUrl(book.id));
-          if (!res.ok) throw new Error(`Falha ao carregar FB2 (${res.status})`);
-          const blob = await res.blob();
+          const blob = await fetchRawBookBlob(buildRawBookUrl(book.id), book.fileSize);
           foliateBook = await makeFB2(blob);
         } else if (book.format === 'txt') {
           const doc = await tauriApi.readTxtDocument(book.id);
@@ -320,12 +507,17 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           throw new Error(`Formato não refluível: ${book.format}`);
         }
 
-        if (cancelled) return;
+        loadedBook = foliateBook as { destroy?: () => void };
+        if (cancelled) {
+          loadedBook?.destroy?.();
+          return;
+        }
+
         await view.open(foliateBook);
         if (cancelled) return;
 
-        // Aplica modo e animação antes de posicionar
         view.renderer.setAttribute('flow', flowMode === 'scrolled' ? 'scrolled' : 'paginated');
+        view.renderer.setAttribute('max-column-count', doublePage ? '2' : '1');
         if (prefs.pageTurnAnimation && !systemReduced) {
           view.renderer.setAttribute('animated', '');
         } else {
@@ -333,13 +525,44 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         }
         view.renderer.setStyles?.(buildReflowCss(palette, prefs));
 
+        // Restaura posição com fallback seguro (essencial para MOBI6 quando CFI muda).
+        let restored = false;
         if (initialLocator && initialLocator.startsWith('epubcfi(')) {
-          await view.init({ lastLocation: initialLocator });
-        } else {
-          await view.init({ showTextStart: true });
+          try {
+            await view.init({ lastLocation: initialLocator });
+            restored = true;
+          } catch {
+            restored = false;
+          }
+        } else if (initialLocator && initialLocator.startsWith('fraction:')) {
+          const frac = Number.parseFloat(initialLocator.slice('fraction:'.length));
+          if (Number.isFinite(frac) && frac >= 0 && frac <= 1) {
+            try {
+              await view.init({ showTextStart: true });
+              await view.goToFraction(frac);
+              restored = true;
+            } catch {
+              restored = false;
+            }
+          }
         }
 
-        callbacksRef.current.onTocLoaded(mapTocItems(view.book.toc));
+        if (!restored) {
+          await view.init({ showTextStart: true });
+          if (initialPercentage && initialPercentage > 0 && initialPercentage <= 100) {
+            try {
+              await view.goToFraction(Math.min(0.999, initialPercentage / 100));
+            } catch {
+              // Mantém início seguro
+            }
+          }
+        }
+
+        const rawToc = view.book.toc ?? [];
+        const totalToc = Math.max(1, countTocNodes(rawToc));
+        const mappedToc = mapTocItems(rawToc, { idx: 0 }, totalToc);
+        flatTocRef.current = flattenToc(mappedToc);
+        callbacksRef.current.onTocLoaded(mappedToc);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -357,6 +580,16 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       view.removeEventListener('draw-annotation', handleDrawAnnotation);
       view.removeEventListener('create-overlay', handleCreateOverlay);
       view.removeEventListener('show-annotation', handleShowAnnotation);
+      try {
+        (view as View & { close?: () => void }).close?.();
+      } catch {
+        // Ignora erro ao fechar view já desmontada
+      }
+      try {
+        loadedBook?.destroy?.();
+      } catch {
+        // Ignora erro no destroy
+      }
       txtBookRef.current?.destroy();
       txtBookRef.current = null;
       viewRef.current = null;
@@ -395,18 +628,19 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     }
   }, [annotations, loading]);
 
-  // Atualiza estilos, tema, fluxo e animação em tempo real sem reabrir o arquivo
+  // Atualiza estilos, tema, fluxo, colunas duplas e animação em tempo real sem reabrir o arquivo
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !view.renderer) return;
     view.renderer.setAttribute('flow', flowMode === 'scrolled' ? 'scrolled' : 'paginated');
+    view.renderer.setAttribute('max-column-count', doublePage ? '2' : '1');
     if (prefs.pageTurnAnimation && !systemReduced) {
       view.renderer.setAttribute('animated', '');
     } else {
       view.renderer.removeAttribute('animated');
     }
     view.renderer.setStyles?.(buildReflowCss(palette, prefs));
-  }, [palette, prefs, flowMode, systemReduced]);
+  }, [palette, prefs, flowMode, doublePage, systemReduced]);
 
   const isLightThemeBg = computeContrastRatio(palette.bg, '#000000') >= 5;
 

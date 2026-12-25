@@ -308,7 +308,9 @@ export class View extends HTMLElement {
     }
     goToTextStart() {
         return this.goTo(this.book.landmarks
-            ?.find(m => m.type.includes('bodymatter') || m.type.includes('text'))
+            ?.find(m => Array.isArray(m.type)
+                ? (m.type.includes('bodymatter') || m.type.includes('text'))
+                : (typeof m.type === 'string' && (m.type.includes('bodymatter') || m.type.includes('text'))))
             ?.href ?? this.book.sections.findIndex(s => s.linear !== 'no'))
     }
     async init({ lastLocation, showTextStart }) {

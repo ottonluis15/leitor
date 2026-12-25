@@ -15,6 +15,13 @@ import type {
   CollectionWithCount,
   ComicMetadata,
   CreateAnnotationInput,
+  DictionaryHistoryItem,
+  DictionaryHistoryQuery,
+  DictionaryLookupInput,
+  DictionaryLookupResult,
+  DictionaryPairId,
+  DictionaryPairInfo,
+  DictionaryProgressEvent,
   FolderScanResult,
   HomeSummary,
   ImportItemRecord,
@@ -220,6 +227,32 @@ export const tauriApi = {
   },
   pickAndRestoreBackupZip(): Promise<BackupRestoreSummary | null> {
     return invoke<BackupRestoreSummary | null>('pick_and_restore_backup_zip');
+  },
+
+  // Dicionários offline (WikDict) e histórico
+  listDictionaryPairs(): Promise<DictionaryPairInfo[]> {
+    return invoke<DictionaryPairInfo[]>('list_dictionary_pairs');
+  },
+  downloadDictionary(pair: DictionaryPairId): Promise<DictionaryPairInfo> {
+    return invoke<DictionaryPairInfo>('download_dictionary', { pair });
+  },
+  removeDictionaryPair(pair: DictionaryPairId): Promise<void> {
+    return invoke<void>('remove_dictionary_pair', { pair });
+  },
+  lookupDictionaryWord(input: DictionaryLookupInput): Promise<DictionaryLookupResult> {
+    return invoke<DictionaryLookupResult>('lookup_dictionary_word', { input });
+  },
+  listDictionaryHistory(query?: DictionaryHistoryQuery): Promise<DictionaryHistoryItem[]> {
+    return invoke<DictionaryHistoryItem[]>('list_dictionary_history', { query: query ?? null });
+  },
+  deleteDictionaryHistoryItem(id: string): Promise<void> {
+    return invoke<void>('delete_dictionary_history_item', { id });
+  },
+  clearDictionaryHistory(): Promise<number> {
+    return invoke<number>('clear_dictionary_history');
+  },
+  onDictionaryProgress(handler: (event: DictionaryProgressEvent) => void): Promise<UnlistenFn> {
+    return listen<DictionaryProgressEvent>('dictionary://progress', (event) => handler(event.payload));
   },
 
   // Diagnóstico e PoCs (Fase 0)

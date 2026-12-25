@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { detectBookPlatform } from '@/services/bookProtocol';
+import { detectBookDictionaryPair, extractLookupWord } from '@/services/dictionaryLanguage';
 import { tauriApi } from '@/services/tauriApi';
+import {
+  restoreAndroidScreenBrightness,
+  setAndroidImmersiveMode,
+  setAndroidScreenBrightness,
+} from '@/services/androidSystemUi';
+import { useViewportInfo } from '@/hooks/useBreakpoint';
 import { useAppStore } from '@/state/useAppStore';
 import { buildCustomTheme, BUILTIN_THEMES } from '@/styles/themes';
 import { HIGHLIGHT_COLORS } from '@/styles/highlightColors';
@@ -21,6 +29,11 @@ import { ReaderBottomBar, ReaderTopBar } from './ReaderHud';
 import { ReaderLeftPanel } from './ReaderLeftPanel';
 import { ReaderAppearancePanel, type AppearancePanelTab } from './ReaderAppearancePanel';
 import { ReaderSearchPanel } from './ReaderSearchPanel';
+import { GoToPageModal } from './GoToPageModal';
+import { ShortcutsModal } from './ShortcutsModal';
+import { DictionaryLookupCard } from './DictionaryLookupCard';
+import { computeComfortOverlays } from './visualComfort';
+import { toggleAppFullscreen } from './readerShortcuts';
 import { ReflowEngine } from './engines/ReflowEngine';
 import { PdfEngine } from './engines/PdfEngine';
 import { ComicEngine } from './engines/ComicEngine';
@@ -39,11 +52,13 @@ export function ReaderScreen() {
     settings,
     activeBookId,
     readerInitialLocator,
+    updateReaderPrefs,
     openBookDetails,
     navigate,
     bumpLibrary,
     showToast,
   } = useAppStore();
+  const viewport = useViewportInfo();
 
   const [book, setBook] = useState<BookItem | null>(null);
   const [perBookPrefs, setPerBookPrefs] = useState<PerBookReaderPrefs>({});
@@ -52,12 +67,17 @@ export function ReaderScreen() {
   const [toc, setToc] = useState<TocItem[]>([]);
   const [thumbnails, setThumbnails] = useState<Array<{ index: number; label: string; src: string }>>([]);
   const [location, setLocation] = useState<ReaderLocation | null>(null);
+  const [initialPct, setInitialPct] = useState<number | null>(null);
+  const [peekAnchor, setPeekAnchor] = useState<ReaderLocation | null>(null);
   const [hudVisible, setHudVisible] = useState(false);
   const [leftOpen, setLeftOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceTab, setAppearanceTab] = useState<AppearancePanelTab>('appearance');
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [goToPageOpen, setGoToPageOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [lookupWord, setLookupWord] = useState<string | null>(null);
   const [selection, setSelection] = useState<TextSelectionInfo | null>(null);
   const [drawMode, setDrawMode] = useState(false);
   const [drawTool, setDrawTool] = useState<DrawingTool>('pen');
@@ -69,6 +89,8 @@ export function ReaderScreen() {
 
   const engineRef = useRef<ReaderHandle | null>(null);
   const latestLocationRef = useRef<ReaderLocation | null>(null);
+  const peekAnchorRef = useRef<ReaderLocation | null>(null);
+  const commentEditingRef = useRef(false);
   const sessionStartRef = useRef<number>(0);
   const drawingSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const drawingIdByLocatorRef = useRef<Map<string, string>>(new Map());
@@ -80,6 +102,38 @@ export function ReaderScreen() {
   useEffect(() => {
     annotationsRef.current = annotations;
   }, [annotations]);
+
+  useEffect(() => {
+    peekAnchorRef.current = peekAnchor;
+  }, [peekAnchor]);
+
+  const isAndroid = detectBookPlatform() === 'android';
+
+  // Sincroniza brilho nativo no Android e restaura ao sair do leitor.
+  useEffect(() => {
+    if (!isAndroid) return;
+    const b = settings.readerPrefs.brightness ?? 1;
+    if (b < 0.995) {
+      setAndroidScreenBrightness(b);
+    } else {
+      restoreAndroidScreenBrightness();
+    }
+    return () => {
+      restoreAndroidScreenBrightness();
+    };
+  }, [isAndroid, settings.readerPrefs.brightness]);
+
+  // Modo imersivo automático no Android em paisagem touch (ou quando HUD está oculta).
+  useEffect(() => {
+    if (viewport.isTouchLandscape || (!hudVisible && (viewport.isMobile || viewport.isTablet))) {
+      setAndroidImmersiveMode(viewport.isTouchLandscape && !hudVisible);
+    } else {
+      setAndroidImmersiveMode(false);
+    }
+    return () => {
+      setAndroidImmersiveMode(false);
+    };
+  }, [viewport.isTouchLandscape, viewport.isMobile, viewport.isTablet, hudVisible]);
 
   const activePalette = useMemo(
     () =>
@@ -103,9 +157,11 @@ export function ReaderScreen() {
     ])
       .then(([details, rawPrefs, anns]) => {
         if (!active) return;
+        setPeekAnchor(null);
         setBook(details.book);
         setBookmarks(details.bookmarks);
         setAnnotations(anns);
+        setInitialPct(details.progress?.percentage ?? details.book.progressPct ?? null);
         for (const a of anns) {
           if (a.kind === 'drawing') {
             drawingIdByLocatorRef.current.set(a.locatorValue, a.id);
@@ -154,8 +210,10 @@ export function ReaderScreen() {
   const canRedo = historyState.canRedo;
 
   const flushProgress = useCallback(
-    (loc: ReaderLocation | null, addSeconds = 0) => {
+    (loc: ReaderLocation | null, addSeconds = 0, force = false) => {
       if (!book || !loc || !isTauri) return;
+      // No modo Page Flip (espiada), nunca sobrescreve o progresso salvo.
+      if (peekAnchorRef.current && !force) return;
       void tauriApi.saveReadingProgress({
         bookId: book.id,
         locatorType: loc.locatorType,
@@ -170,17 +228,21 @@ export function ReaderScreen() {
     [book, isTauri],
   );
 
-  // Salva progresso com debounce de 800 ms
+  // Salva progresso com debounce de 800 ms (suspenso em modo Page Flip)
   useEffect(() => {
     if (!location) return;
     latestLocationRef.current = location;
+    if (peekAnchor) return;
     const timer = window.setTimeout(() => flushProgress(location, 0), 800);
     return () => window.clearTimeout(timer);
-  }, [location, flushProgress]);
+  }, [location, peekAnchor, flushProgress]);
 
   const handleBack = useCallback(() => {
+    restoreAndroidScreenBrightness();
     const elapsedSec = Math.max(0, Math.round((Date.now() - sessionStartRef.current) / 1000));
-    flushProgress(latestLocationRef.current, elapsedSec);
+    const anchor = peekAnchorRef.current;
+    // Se sair enquanto folheava, salva o tempo na posição original sem corromper o progresso.
+    flushProgress(anchor ?? latestLocationRef.current, elapsedSec, true);
     bumpLibrary();
     if (activeBookId) openBookDetails(activeBookId);
     else navigate('library');
@@ -197,6 +259,66 @@ export function ReaderScreen() {
     },
     [drawMode, isRtlComic],
   );
+
+  const handleChangePerBookPrefs = useCallback(
+    (patch: Partial<PerBookReaderPrefs>) => {
+      setPerBookPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        if (book && isTauri) {
+          void tauriApi.saveBookReaderPrefs(book.id, JSON.stringify(next));
+        }
+        return next;
+      });
+    },
+    [book, isTauri],
+  );
+
+  const handleAdjustZoom = useCallback(
+    (delta: number | 'reset') => {
+      if (!book) return;
+      if (book.layoutType === 'reflowable') {
+        const nextSize =
+          delta === 'reset'
+            ? 18
+            : Math.max(12, Math.min(36, settings.readerPrefs.fontSizePx + (delta > 0 ? 1 : -1)));
+        void updateReaderPrefs({ fontSizePx: nextSize });
+        return;
+      }
+      const currentZoom = perBookPrefs.zoom ?? 1;
+      const nextZoom =
+        delta === 'reset'
+          ? 1
+          : Math.max(0.5, Math.min(4, Math.round((currentZoom + delta) * 100) / 100));
+      handleChangePerBookPrefs({ zoom: nextZoom });
+    },
+    [book, settings.readerPrefs.fontSizePx, perBookPrefs.zoom, updateReaderPrefs, handleChangePerBookPrefs],
+  );
+
+  const handleTogglePeek = useCallback(() => {
+    setPeekAnchor((prev) => {
+      if (prev) {
+        // Sai do modo Page Flip mantendo o progresso na posição atual.
+        if (latestLocationRef.current) {
+          flushProgress(latestLocationRef.current, 0, true);
+        }
+        showToast({ message: 'Progresso atualizado para esta página.' });
+        return null;
+      }
+      const current = latestLocationRef.current;
+      if (!current) return null;
+      showToast({ message: 'Modo Page Flip ativo: seu progresso não será alterado.' });
+      return current;
+    });
+  }, [flushProgress, showToast]);
+
+  const handleReturnToPeekAnchor = useCallback(() => {
+    const anchor = peekAnchorRef.current;
+    if (!anchor) return;
+    setPeekAnchor(null);
+    peekAnchorRef.current = null;
+    engineRef.current?.goToLocator(anchor.locatorValue);
+    showToast({ message: 'Você voltou para onde estava.' });
+  }, [showToast]);
 
   const handleToggleBookmark = useCallback(async () => {
     if (!book || !location) return;
@@ -223,26 +345,43 @@ export function ReaderScreen() {
     }
   }, [book, bookmarks, location, showToast]);
 
+  const handleTextSelected = useCallback(
+    (sel: TextSelectionInfo | null) => {
+      if (drawMode) return;
+      // Não fecha o popover enquanto o usuário estiver digitando/editando um comentário!
+      if (sel === null && commentEditingRef.current) return;
+      setSelection(sel);
+    },
+    [drawMode],
+  );
+
   const handleHighlight = useCallback(
-    async (color: HighlightColorId, noteText: string | null) => {
-      if (!book || !selection || !isTauri) return;
+    async (
+      color: HighlightColorId,
+      noteText: string | null,
+      targetSelection?: TextSelectionInfo,
+    ) => {
+      const activeSel = targetSelection ?? selection;
+      if (!book || !activeSel || !isTauri) return;
       try {
         const created = await tauriApi.createAnnotation({
           bookId: book.id,
           kind: noteText ? 'note' : 'highlight',
           color,
-          locatorType: selection.locatorType,
-          locatorValue: selection.locatorValue,
-          quoteExact: selection.quoteExact,
-          quotePrefix: selection.quotePrefix || null,
-          quoteSuffix: selection.quoteSuffix || null,
+          locatorType: activeSel.locatorType,
+          locatorValue: activeSel.locatorValue,
+          quoteExact: activeSel.quoteExact,
+          quotePrefix: activeSel.quotePrefix || null,
+          quoteSuffix: activeSel.quoteSuffix || null,
           noteText,
-          rectsJson: selection.rects && selection.rects.length > 0 ? JSON.stringify(selection.rects) : null,
-          chapterTitle: selection.chapterTitle,
-          pageNumber: selection.pageNumber,
-          percentage: selection.percentage,
+          rectsJson:
+            activeSel.rects && activeSel.rects.length > 0 ? JSON.stringify(activeSel.rects) : null,
+          chapterTitle: activeSel.chapterTitle,
+          pageNumber: activeSel.pageNumber,
+          percentage: activeSel.percentage,
         });
         setAnnotations((prev) => [created, ...prev]);
+        commentEditingRef.current = false;
         setSelection(null);
         window.getSelection()?.removeAllRanges();
         showToast({ message: noteText ? 'Comentário salvo.' : 'Grifo adicionado.' });
@@ -302,7 +441,6 @@ export function ReaderScreen() {
         originLayout: snapshot ?? prevPayload.originLayout,
       });
 
-      // Atualização otimista local (apenas o overlay inscrito nesta locatorKey re-renderiza via store!).
       const existingId = drawingIdByLocatorRef.current.get(locatorKey);
       if (existingId) {
         setAnnotations((prev) =>
@@ -312,7 +450,6 @@ export function ReaderScreen() {
         );
       }
 
-      // Fila serializada para evitar duplicação em traços rápidos na mesma página.
       drawingSaveChainRef.current = drawingSaveChainRef.current.then(async () => {
         try {
           const knownId = drawingIdByLocatorRef.current.get(locatorKey);
@@ -431,6 +568,7 @@ export function ReaderScreen() {
   }, []);
 
   const handleToggleDrawMode = useCallback(() => {
+    commentEditingRef.current = false;
     setSelection(null);
     setDrawMode((prev) => {
       const next = !prev;
@@ -439,24 +577,21 @@ export function ReaderScreen() {
     });
   }, []);
 
-  const handleChangePerBookPrefs = (patch: Partial<PerBookReaderPrefs>) => {
-    setPerBookPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      if (book && isTauri) {
-        void tauriApi.saveBookReaderPrefs(book.id, JSON.stringify(next));
-      }
-      return next;
-    });
-  };
-
-  // Atalhos de teclado no desktop
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+  // Handler unificado de atalhos no PC (também acionado pelo iframe do ReflowEngine)
+  const handleReaderKeyDown = useCallback(
+    (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
+      const keyLower = e.key.toLowerCase();
+
       if (e.key === 'Escape') {
-        if (selection) {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (goToPageOpen) {
+          setGoToPageOpen(false);
+        } else if (selection) {
+          commentEditingRef.current = false;
           setSelection(null);
         } else if (drawMode) {
           setDrawMode(false);
@@ -470,27 +605,69 @@ export function ReaderScreen() {
         return;
       }
 
-      if (drawMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if (e.key === 'F11') {
+        e.preventDefault();
+        void toggleAppFullscreen();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '=')) {
+        e.preventDefault();
+        handleAdjustZoom(0.15);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === '-' || e.key === '_')) {
+        e.preventDefault();
+        handleAdjustZoom(-0.15);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+        e.preventDefault();
+        handleAdjustZoom('reset');
+        return;
+      }
+
+      if (drawMode && (e.ctrlKey || e.metaKey) && keyLower === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedoStroke();
         else handleUndoStroke();
         return;
       }
-      if (drawMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      if (drawMode && (e.ctrlKey || e.metaKey) && keyLower === 'y') {
         e.preventDefault();
         handleRedoStroke();
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if ((e.ctrlKey || e.metaKey) && keyLower === 'f') {
         e.preventDefault();
         setSearchOpen((v) => !v);
         setHudVisible(true);
         return;
       }
 
-      if (e.key.toLowerCase() === 'd' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (keyLower === 'd') {
         handleToggleDrawMode();
+        return;
+      }
+      if (keyLower === 't') {
+        setLeftOpen((v) => !v);
+        return;
+      }
+      if (keyLower === 'g') {
+        setGoToPageOpen(true);
+        return;
+      }
+      if (keyLower === 'b') {
+        void handleToggleBookmark();
         return;
       }
 
@@ -507,30 +684,35 @@ export function ReaderScreen() {
       } else if (e.key === 'PageUp') {
         e.preventDefault();
         engineRef.current?.prev();
-      } else if (e.key.toLowerCase() === 'b') {
-        void handleToggleBookmark();
-      } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
-        if (!document.fullscreenElement) {
-          void document.documentElement.requestFullscreen?.().catch(() => {});
-        } else {
-          void document.exitFullscreen?.().catch(() => {});
-        }
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        engineRef.current?.goToFraction(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        engineRef.current?.goToFraction(1);
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    selection,
-    drawMode,
-    leftOpen,
-    appearanceOpen,
-    searchOpen,
-    handleSideTap,
-    handleToggleBookmark,
-    handleToggleDrawMode,
-    handleUndoStroke,
-    handleRedoStroke,
-  ]);
+    },
+    [
+      shortcutsOpen,
+      goToPageOpen,
+      selection,
+      drawMode,
+      leftOpen,
+      appearanceOpen,
+      searchOpen,
+      handleAdjustZoom,
+      handleRedoStroke,
+      handleUndoStroke,
+      handleToggleDrawMode,
+      handleToggleBookmark,
+      handleSideTap,
+    ],
+  );
+
+  useEffect(() => {
+    window.addEventListener('keydown', handleReaderKeyDown);
+    return () => window.removeEventListener('keydown', handleReaderKeyDown);
+  }, [handleReaderKeyDown]);
 
   const drawConfig = useMemo(
     () => ({
@@ -560,9 +742,35 @@ export function ReaderScreen() {
   }
 
   const effectiveFlow = perBookPrefs.flowMode ?? settings.readerPrefs.flowMode;
+  const activeDictionaryPair =
+    perBookPrefs.dictionaryPair ?? detectBookDictionaryPair(book.language);
+  const comfort = computeComfortOverlays({
+    brightness: settings.readerPrefs.brightness ?? 1,
+    lightTemperature: settings.readerPrefs.lightTemperature ?? 0,
+    isAndroid,
+    isOled: settings.themeId === 'oled',
+  });
   const isBookmarked = Boolean(
     location && bookmarks.some((b) => b.locatorValue === location.locatorValue),
   );
+  const hasChapters = toc.length > 0 && book.layoutType !== 'comic';
+  const getPageThumbnail =
+    book.layoutType === 'reflowable'
+      ? undefined
+      : (p: number) => engineRef.current?.getPageThumbnail?.(p) ?? Promise.resolve(null);
+
+  const navigateToPageNumber = (page: number, peek = false) => {
+    if (peek && !peekAnchorRef.current && latestLocationRef.current) {
+      setPeekAnchor(latestLocationRef.current);
+      peekAnchorRef.current = latestLocationRef.current;
+    }
+    if (engineRef.current?.goToPage) {
+      engineRef.current.goToPage(page);
+    } else {
+      const locator = book.layoutType === 'comic' ? String(page - 1) : String(page);
+      engineRef.current?.goToLocator(locator);
+    }
+  };
 
   return (
     <div
@@ -578,11 +786,15 @@ export function ReaderScreen() {
         title={book.title}
         isBookmarked={isBookmarked}
         drawMode={drawMode}
+        peekActive={Boolean(peekAnchor)}
+        showShortcutsButton={viewport.isDesktop}
         onBack={handleBack}
         onToggleLeftPanel={() => setLeftOpen(true)}
         onToggleSearch={() => setSearchOpen((v) => !v)}
         onToggleBookmark={() => void handleToggleBookmark()}
         onToggleDrawMode={handleToggleDrawMode}
+        onTogglePeek={handleTogglePeek}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onToggleAppearance={() => setAppearanceOpen(true)}
       />
 
@@ -600,16 +812,18 @@ export function ReaderScreen() {
               palette={activePalette}
               prefs={settings.readerPrefs}
               flowMode={effectiveFlow}
+              doublePage={Boolean(perBookPrefs.doublePage) && (viewport.isLandscape || viewport.isDesktop)}
               initialLocator={readerInitialLocator}
+              initialPercentage={initialPct}
               annotations={annotations}
               onLocationChange={setLocation}
               onTocLoaded={setToc}
               onCenterTap={() => setHudVisible((v) => !v)}
               onSideTap={handleSideTap}
-              onTextSelected={(sel) => {
-                if (!drawMode) setSelection(sel);
-              }}
+              onTextSelected={handleTextSelected}
               onAnnotationClick={handleOpenAnnotation}
+              onKeyDown={handleReaderKeyDown}
+              onDoubleTapZoom={() => handleAdjustZoom(settings.readerPrefs.fontSizePx >= 24 ? 'reset' : 1)}
             />
           )}
 
@@ -621,14 +835,15 @@ export function ReaderScreen() {
               pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
               fitMode={perBookPrefs.fitMode ?? 'width'}
               zoom={perBookPrefs.zoom ?? 1}
+              doublePage={Boolean(perBookPrefs.doublePage)}
+              isTouchLandscape={viewport.isTouchLandscape}
               initialLocator={readerInitialLocator}
               disableTapZones={drawMode}
+              onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
               onLocationChange={setLocation}
               onTocLoaded={setToc}
               onThumbnailsLoaded={setThumbnails}
-              onTextSelected={(sel) => {
-                if (!drawMode) setSelection(sel);
-              }}
+              onTextSelected={handleTextSelected}
               onCenterTap={() => setHudVisible((v) => !v)}
               onSideTap={handleSideTap}
             />
@@ -642,14 +857,65 @@ export function ReaderScreen() {
               pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
               rtl={Boolean(perBookPrefs.rtl)}
               doublePage={Boolean(perBookPrefs.doublePage)}
-              fitMode={perBookPrefs.fitMode ?? 'height'}
+              fitMode={perBookPrefs.fitMode ?? (viewport.isTouchLandscape ? 'width' : 'height')}
               zoom={perBookPrefs.zoom ?? 1}
               initialLocator={readerInitialLocator}
               disableTapZones={drawMode}
+              onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
               onLocationChange={setLocation}
               onThumbnailsLoaded={setThumbnails}
               onCenterTap={() => setHudVisible((v) => !v)}
               onSideTap={handleSideTap}
+            />
+          )}
+
+          {/* Pílula flutuante do modo Page Flip (espiar sem alterar o progresso salvo) */}
+          {peekAnchor && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-[var(--radius-pill)] border border-accent/60 bg-bg/95 px-3.5 py-2 text-xs shadow-xl backdrop-blur"
+            >
+              <span className="text-text-muted">
+                Folheando (salvo em{' '}
+                {peekAnchor.currentPage
+                  ? `Pág. ${peekAnchor.currentPage}`
+                  : `${Math.round(peekAnchor.percentage)}%`}
+                )
+              </span>
+              <button
+                type="button"
+                onClick={handleReturnToPeekAnchor}
+                className="touch-target rounded-[var(--radius-pill)] bg-accent-solid px-3 text-xs font-medium text-on-accent hover:opacity-90"
+              >
+                Voltar para onde eu estava
+              </button>
+              <button
+                type="button"
+                onClick={handleTogglePeek}
+                className="touch-target rounded-[var(--radius-pill)] border border-border px-3 text-xs font-medium text-text hover:bg-bg-subtle"
+              >
+                Continuar daqui
+              </button>
+            </div>
+          )}
+
+          {/* Overlays não-destrutivos de temperatura de luz e brilho (desktop) */}
+          {comfort.tempOverlayColor && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20"
+              style={{
+                backgroundColor: comfort.tempOverlayColor,
+                mixBlendMode: settings.themeId === 'oled' ? 'multiply' : 'normal',
+              }}
+            />
+          )}
+          {comfort.dimOpacity > 0.005 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20 bg-black"
+              style={{ opacity: comfort.dimOpacity }}
             />
           )}
         </main>
@@ -660,10 +926,12 @@ export function ReaderScreen() {
         title={book.title}
         location={location}
         rtl={isRtlComic}
-        onSeekPage={(page) => {
-          const locator = book.layoutType === 'comic' ? String(page - 1) : String(page);
-          engineRef.current?.goToLocator(locator);
-        }}
+        hasChapters={hasChapters}
+        onPrevChapter={() => engineRef.current?.prevChapter?.()}
+        onNextChapter={() => engineRef.current?.nextChapter?.()}
+        onOpenGoToPage={() => setGoToPageOpen(true)}
+        getPageThumbnail={getPageThumbnail}
+        onSeekPage={(page) => navigateToPageNumber(page)}
         onSeekFraction={(frac) => engineRef.current?.goToFraction(frac)}
       />
 
@@ -687,15 +955,32 @@ export function ReaderScreen() {
 
       <HighlightPopover
         selection={drawMode ? null : selection}
-        onHighlight={(color, noteText) => void handleHighlight(color, noteText)}
+        onNoteModeChange={(open) => {
+          commentEditingRef.current = open;
+        }}
+        onHighlight={(color, noteText, target) => void handleHighlight(color, noteText, target)}
         onCopy={(text) => {
           void navigator.clipboard?.writeText(text).then(
             () => showToast({ message: 'Texto copiado.' }),
             () => showToast({ message: 'Não foi possível copiar o texto.' }),
           );
+          commentEditingRef.current = false;
           setSelection(null);
         }}
-        onClose={() => setSelection(null)}
+        onLookupDictionary={(raw) => {
+          const cleaned = extractLookupWord(raw);
+          if (!cleaned) {
+            showToast({ message: 'Selecione uma palavra ou expressão curta (até 3 palavras).' });
+            return;
+          }
+          commentEditingRef.current = false;
+          setSelection(null);
+          setLookupWord(cleaned);
+        }}
+        onClose={() => {
+          commentEditingRef.current = false;
+          setSelection(null);
+        }}
       />
 
       <ReaderLeftPanel
@@ -704,16 +989,23 @@ export function ReaderScreen() {
         toc={toc}
         bookmarks={bookmarks}
         thumbnails={thumbnails}
-        onSelectToc={(href) => engineRef.current?.goToLocator(href)}
+        currentLocation={location}
+        totalPages={location?.totalPages ?? null}
+        getPageThumbnail={getPageThumbnail}
+        onSelectToc={(href, opts) => {
+          if (opts?.peek && !peekAnchorRef.current && latestLocationRef.current) {
+            setPeekAnchor(latestLocationRef.current);
+            peekAnchorRef.current = latestLocationRef.current;
+          }
+          engineRef.current?.goToLocator(href);
+        }}
         onSelectBookmark={(bm) => engineRef.current?.goToLocator(bm.locatorValue)}
         onDeleteBookmark={(id) => {
           void tauriApi.deleteBookmark(id).then(() => {
             setBookmarks((prev) => prev.filter((b) => b.id !== id));
           });
         }}
-        onSelectPage={(idx) =>
-          engineRef.current?.goToLocator(book.layoutType === 'fixed' ? String(idx + 1) : String(idx))
-        }
+        onSelectPage={(idx, opts) => navigateToPageNumber(idx + 1, Boolean(opts?.peek))}
       />
 
       <ReaderAppearancePanel
@@ -741,6 +1033,26 @@ export function ReaderScreen() {
         onSearch={(q) => engineRef.current?.search?.(q) ?? Promise.resolve([])}
         onSelectHit={(locator) => engineRef.current?.goToLocator(locator)}
         onClear={() => engineRef.current?.clearSearch?.()}
+      />
+
+      <GoToPageModal
+        open={goToPageOpen}
+        currentPage={location?.currentPage ?? 1}
+        totalPages={location?.totalPages ?? null}
+        onClose={() => setGoToPageOpen(false)}
+        onGoToPage={(page) => navigateToPageNumber(page)}
+        onPeekPage={(page) => navigateToPageNumber(page, true)}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <DictionaryLookupCard
+        word={lookupWord}
+        pair={activeDictionaryPair}
+        bookId={book.id}
+        bookTitle={book.title}
+        onChangePair={(nextPair) => handleChangePerBookPrefs({ dictionaryPair: nextPair })}
+        onClose={() => setLookupWord(null)}
       />
 
       <ToastUndo />

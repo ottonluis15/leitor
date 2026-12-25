@@ -12,6 +12,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { AlertCircle } from 'lucide-react';
+import { useViewportZoomPan } from '@/hooks/useViewportZoomPan';
 import { buildRawBookUrl } from '@/services/bookProtocol';
 import { PageTurnAnimator } from '@/features/poc/PageTurnAnimator';
 import { PageInkOverlay } from '@/components/annotations/PageInkOverlay';
@@ -19,10 +20,13 @@ import { PdfHighlightOverlay } from '@/components/annotations/PdfHighlightOverla
 import type { TextSelectionInfo } from '@/components/annotations/HighlightPopover';
 import type { BookItem, ComicFitMode, NormalizedRect, ReaderFlowMode } from '@/types/domain';
 import {
+  computeChapterProgressByPage,
   computePagePercentage,
   computeTargetPageWidth,
   findCenteredPageNumber,
+  formatPdfContinuousLocator,
   pageFromFraction,
+  parsePdfLocator,
   type PageLayoutBox,
 } from '../readerProgress';
 import { LruPageCache } from './pdfPageCache';
@@ -54,8 +58,11 @@ interface PdfEngineProps {
   pageTurnAnimation: boolean;
   fitMode: ComicFitMode;
   zoom: number;
+  doublePage?: boolean;
+  isTouchLandscape?: boolean;
   initialLocator: string | null;
   disableTapZones?: boolean;
+  onZoomChange?: (zoom: number) => void;
   onLocationChange: (loc: ReaderLocation) => void;
   onTocLoaded: (toc: TocItem[]) => void;
   onThumbnailsLoaded: (thumbs: Array<{ index: number; label: string; src: string }>) => void;
@@ -64,48 +71,7 @@ interface PdfEngineProps {
   onSideTap?: (side: 'left' | 'right') => void;
 }
 
-interface PdfTextSpan {
-  key: string;
-  text: string;
-  leftPct: number;
-  topPct: number;
-  widthPct: number;
-  fontSizePx: number;
-}
-
-async function extractPositionedTextSpans(
-  page: pdfjsLib.PDFPageProxy,
-  viewport: pdfjsLib.PageViewport,
-): Promise<PdfTextSpan[]> {
-  const content = await page.getTextContent();
-  const vpW = Math.max(viewport.width, 1);
-  const vpH = Math.max(viewport.height, 1);
-  const spans: PdfTextSpan[] = [];
-
-  content.items.forEach((rawItem, idx) => {
-    if (!('str' in rawItem) || !rawItem.str) return;
-    const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
-    const fontHeight =
-      Math.hypot(tx[2] ?? 0, tx[3] ?? 0) || Math.abs((rawItem.height || 10) * viewport.scale);
-    const left = tx[4] ?? 0;
-    const top = (tx[5] ?? 0) - fontHeight;
-    const width = Math.max(0, (rawItem.width || 0) * viewport.scale);
-    spans.push({
-      key: `${idx}-${rawItem.str.length}`,
-      text: rawItem.str,
-      leftPct: (left / vpW) * 100,
-      topPct: (top / vpH) * 100,
-      widthPct: (width / vpW) * 100,
-      fontSizePx: Math.max(6, fontHeight),
-    });
-  });
-  return spans;
-}
-
-function captureSelectionRects(
-  range: Range,
-  pageEl: HTMLElement,
-): NormalizedRect[] {
+function captureSelectionRects(range: Range, pageEl: HTMLElement): NormalizedRect[] {
   const pageRect = pageEl.getBoundingClientRect();
   if (pageRect.width <= 0 || pageRect.height <= 0) return [];
   const rawRects = Array.from(range.getClientRects());
@@ -125,22 +91,72 @@ function captureSelectionRects(
   return normalized;
 }
 
-interface PdfPageTextLayerProps {
+interface OfficialPdfTextLayerProps {
+  doc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
   numPages: number;
-  spans: PdfTextSpan[];
+  cssScale: number;
   disabled: boolean;
   onEmitSelection: (info: TextSelectionInfo) => void;
 }
 
-const PdfPageTextLayer = memo(function PdfPageTextLayer({
+/**
+ * Camada oficial de texto do PDF.js (`pdfjsLib.TextLayer` + `setLayerDimensions` + `pdfTextLayer.css`).
+ * Garante alinhamento exato com o canvas em qualquer zoom, rotação ou fonte e texto transparente em ::selection.
+ */
+const OfficialPdfTextLayer = memo(function OfficialPdfTextLayer({
+  doc,
   pageNumber,
   numPages,
-  spans,
+  cssScale,
   disabled,
   onEmitSelection,
-}: PdfPageTextLayerProps) {
+}: OfficialPdfTextLayerProps) {
   const layerRef = useRef<HTMLDivElement | null>(null);
+  const textLayerRef = useRef<pdfjsLib.TextLayer | null>(null);
+
+  useEffect(() => {
+    const container = layerRef.current;
+    if (!container || cssScale <= 0) return;
+
+    let cancelled = false;
+    textLayerRef.current?.cancel();
+    textLayerRef.current = null;
+    container.innerHTML = '';
+
+    void doc
+      .getPage(pageNumber)
+      .then(async (page) => {
+        if (cancelled || !layerRef.current) return;
+        const viewport = page.getViewport({ scale: cssScale });
+        const el = layerRef.current;
+        el.style.setProperty('--scale-factor', String(viewport.scale));
+        el.style.setProperty('--total-scale-factor', String(viewport.scale));
+        if (typeof pdfjsLib.setLayerDimensions === 'function') {
+          pdfjsLib.setLayerDimensions(el, viewport);
+        } else {
+          el.style.width = `${viewport.width}px`;
+          el.style.height = `${viewport.height}px`;
+        }
+
+        const layer = new pdfjsLib.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container: el,
+          viewport,
+        });
+        textLayerRef.current = layer;
+        await layer.render();
+      })
+      .catch(() => {
+        // Cancelamento ou erro isolado na camada de texto não interrompe a leitura
+      });
+
+    return () => {
+      cancelled = true;
+      textLayerRef.current?.cancel();
+      textLayerRef.current = null;
+    };
+  }, [doc, pageNumber, cssScale]);
 
   const emitSelection = () => {
     if (disabled) return;
@@ -184,33 +200,11 @@ const PdfPageTextLayer = memo(function PdfPageTextLayer({
   return (
     <div
       ref={layerRef}
+      data-pdf-text=""
       onMouseUp={() => window.setTimeout(emitSelection, 20)}
       onTouchEnd={() => window.setTimeout(emitSelection, 60)}
-      className={`absolute inset-0 z-15 select-text overflow-hidden ${
-        disabled ? 'pointer-events-none' : 'pointer-events-auto'
-      }`}
-    >
-      {spans.map((span) => (
-        <span
-          key={span.key}
-          data-pdf-text=""
-          style={{
-            position: 'absolute',
-            left: `${span.leftPct.toFixed(3)}%`,
-            top: `${span.topPct.toFixed(3)}%`,
-            fontSize: `${span.fontSizePx}px`,
-            lineHeight: 1,
-            width: span.widthPct > 0 ? `${span.widthPct.toFixed(3)}%` : undefined,
-            whiteSpace: 'pre',
-            color: 'transparent',
-            userSelect: 'text',
-            WebkitUserSelect: 'text',
-          }}
-        >
-          {span.text}
-        </span>
-      ))}
-    </div>
+      className={`textLayer z-15 ${disabled ? 'pointer-events-none' : 'pointer-events-auto'}`}
+    />
   );
 });
 
@@ -219,13 +213,22 @@ function isCancelledError(err: unknown): boolean {
   return 'name' in err && (err as { name?: string }).name === 'RenderingCancelledException';
 }
 
+interface CachedPageBitmap {
+  canvas: HTMLCanvasElement;
+  cssWidth: number;
+  cssHeight: number;
+  cssScale: number;
+  dataUrl: string | null;
+}
+
 async function renderPageToOffscreen(
   doc: pdfjsLib.PDFDocumentProxy,
   pageNumber: number,
   cssScale: number,
   dpr: number,
   taskOut: { current: pdfjsLib.RenderTask | null },
-): Promise<{ canvas: HTMLCanvasElement; cssWidth: number; cssHeight: number } | null> {
+  captureDataUrl = false,
+): Promise<CachedPageBitmap | null> {
   const page = await doc.getPage(pageNumber);
   const cssVp = page.getViewport({ scale: cssScale });
   const renderVp = page.getViewport({ scale: cssScale * dpr });
@@ -239,7 +242,21 @@ async function renderPageToOffscreen(
   taskOut.current = task;
   try {
     await task.promise;
-    return { canvas: off, cssWidth: cssVp.width, cssHeight: cssVp.height };
+    let dataUrl: string | null = null;
+    if (captureDataUrl) {
+      try {
+        dataUrl = off.toDataURL('image/jpeg', 0.72);
+      } catch {
+        dataUrl = null;
+      }
+    }
+    return {
+      canvas: off,
+      cssWidth: cssVp.width,
+      cssHeight: cssVp.height,
+      cssScale,
+      dataUrl,
+    };
   } catch (err) {
     if (isCancelledError(err)) return null;
     throw err;
@@ -248,12 +265,6 @@ async function renderPageToOffscreen(
       taskOut.current = null;
     }
   }
-}
-
-interface CachedPageBitmap {
-  canvas: HTMLCanvasElement;
-  cssWidth: number;
-  cssHeight: number;
 }
 
 function drawBitmapToCanvas(target: HTMLCanvasElement, bitmap: CachedPageBitmap): void {
@@ -285,6 +296,49 @@ const CanvasMirror = memo(function CanvasMirror({ source }: { source: CachedPage
   );
 });
 
+interface OutlineNode {
+  title: string;
+  dest?: string | unknown[] | null;
+  items?: OutlineNode[];
+}
+
+async function resolveOutlineTree(
+  doc: pdfjsLib.PDFDocumentProxy,
+  nodes: OutlineNode[],
+  maxNodes = 250,
+  counter = { count: 0 },
+): Promise<TocItem[]> {
+  const out: TocItem[] = [];
+  for (const node of nodes) {
+    if (counter.count >= maxNodes) break;
+    counter.count += 1;
+    let pageNumber: number | null = null;
+    try {
+      if (node.dest) {
+        const dest =
+          typeof node.dest === 'string' ? await doc.getDestination(node.dest) : node.dest;
+        if (Array.isArray(dest) && dest[0]) {
+          pageNumber = (await doc.getPageIndex(dest[0] as never)) + 1;
+        }
+      }
+    } catch {
+      pageNumber = null;
+    }
+    const subitems =
+      Array.isArray(node.items) && node.items.length > 0
+        ? await resolveOutlineTree(doc, node.items, maxNodes, counter)
+        : undefined;
+    out.push({
+      label: node.title || 'Seção',
+      href: String(pageNumber ?? 1),
+      pageNumber,
+      fraction: pageNumber ? computePagePercentage(pageNumber, doc.numPages) / 100 : null,
+      subitems,
+    });
+  }
+  return out;
+}
+
 interface PdfContinuousPageProps {
   doc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
@@ -312,7 +366,7 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
   const taskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const [ratio, setRatio] = useState(defaultAspectRatio);
   const [rendered, setRendered] = useState(false);
-  const [spans, setSpans] = useState<PdfTextSpan[]>([]);
+  const [textScale, setTextScale] = useState(0);
 
   const reservedHeight = Math.max(120, Math.round(targetWidth / Math.max(ratio, 0.25)));
 
@@ -334,15 +388,13 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
         const pageRatio = baseVp.height > 0 ? baseVp.width / baseVp.height : defaultAspectRatio;
         setRatio(pageRatio);
         const cssScale = Math.max(0.25, targetWidth / Math.max(baseVp.width, 1));
-        const result = await renderPageToOffscreen(doc, pageNumber, cssScale, dpr, taskRef);
+        const result = await renderPageToOffscreen(doc, pageNumber, cssScale, dpr, taskRef, false);
         if (cancelled || !result) return;
         const canvas = canvasRef.current;
         if (!canvas) return;
         drawBitmapToCanvas(canvas, result);
         setRendered(true);
-        const cssVp = page.getViewport({ scale: cssScale });
-        const extracted = await extractPositionedTextSpans(page, cssVp).catch(() => []);
-        if (!cancelled) setSpans(extracted);
+        setTextScale(cssScale);
       })
       .catch((err) => {
         if (!isCancelledError(err)) {
@@ -363,10 +415,10 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
       data-page-number={pageNumber}
       style={{
         width: `${targetWidth}px`,
-        minHeight: `${reservedHeight}px`,
+        height: `${reservedHeight}px`,
         aspectRatio: `${ratio}`,
       }}
-      className="relative mx-auto max-w-full overflow-hidden bg-[#232528]"
+      className="relative m-auto shrink-0 overflow-hidden bg-[#232528]"
     >
       <canvas
         ref={canvasRef}
@@ -375,11 +427,12 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
         }`}
       />
       <PdfHighlightOverlay locatorKey={String(pageNumber)} />
-      {spans.length > 0 && (
-        <PdfPageTextLayer
+      {shouldRender && textScale > 0 && (
+        <OfficialPdfTextLayer
+          doc={doc}
           pageNumber={pageNumber}
           numPages={numPages}
-          spans={spans}
+          cssScale={textScale}
           disabled={disableTapZones}
           onEmitSelection={onEmitSelection}
         />
@@ -396,8 +449,11 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     pageTurnAnimation,
     fitMode,
     zoom,
+    doublePage = false,
+    isTouchLandscape = false,
     initialLocator,
     disableTapZones = false,
+    onZoomChange,
     onLocationChange,
     onTocLoaded,
     onThumbnailsLoaded,
@@ -413,8 +469,10 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   const [direction, setDirection] = useState<'next' | 'prev'>('next');
   const [defaultAspectRatio, setDefaultAspectRatio] = useState(0.707);
   const [stageSize, setStageSize] = useState({ width: 960, height: 720 });
-  const [textSpans, setTextSpans] = useState<PdfTextSpan[]>([]);
+  const [primaryScale, setPrimaryScale] = useState(0);
+  const [secondaryScale, setSecondaryScale] = useState(0);
   const [prevBitmap, setPrevBitmap] = useState<CachedPageBitmap | null>(null);
+  const [currentDataUrl, setCurrentDataUrl] = useState<string | null>(null);
   const [neighborPreviews, setNeighborPreviews] = useState<{
     prev: CachedPageBitmap | null;
     next: CachedPageBitmap | null;
@@ -424,19 +482,38 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const paginatedScrollRef = useRef<HTMLDivElement | null>(null);
   const singleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const secondCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
   const cacheRef = useRef(new LruPageCache<CachedPageBitmap>(7));
+  const thumbCacheRef = useRef(new Map<number, string>());
+  const thumbInflightRef = useRef(new Map<number, Promise<string | null>>());
   const activeRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const secondRenderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const prefetchTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const prefetchTimerRef = useRef<number | null>(null);
   const renderEpochRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
   const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const tocRef = useRef<TocItem[]>([]);
   const currentPageRef = useRef(1);
+  const initialRatioRef = useRef(0);
   const lastRenderedBitmapRef = useRef<CachedPageBitmap | null>(null);
   const lastSelectionAtRef = useRef(0);
   const onTextSelectedRef = useRef(onTextSelected);
+
+  const activeScrollRef = flowMode === 'scrolled' ? scrollContainerRef : paginatedScrollRef;
+
+  const { shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
+    containerRef: activeScrollRef,
+    zoom,
+    minZoom: 0.5,
+    maxZoom: 3,
+    doubleTapZoom: 1.9,
+    drawMode: disableTapZones,
+    onZoomChange,
+  });
 
   useEffect(() => {
     onTextSelectedRef.current = onTextSelected;
@@ -465,18 +542,26 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   }, []);
 
   const emitLocation = useCallback(
-    (page: number, total: number) => {
+    (page: number, total: number, intraPageRatio = 0) => {
       if (total <= 0) return;
+      const chap = computeChapterProgressByPage(tocRef.current, page, total);
+      const locatorValue =
+        flowMode === 'scrolled'
+          ? formatPdfContinuousLocator(page, intraPageRatio)
+          : String(page);
       onLocationChange({
         locatorType: 'pdf_page',
-        locatorValue: String(page),
-        chapterTitle: null,
+        locatorValue,
+        chapterTitle: chap.item?.label ?? null,
+        chapterHref: chap.item?.href ?? null,
+        chapterProgress: chap.item ? chap.progress : null,
         currentPage: page,
         totalPages: total,
         percentage: computePagePercentage(page, total),
+        fallbackFraction: page / total,
       });
     },
-    [onLocationChange],
+    [onLocationChange, flowMode],
   );
 
   const registerPageNode = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
@@ -484,15 +569,22 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     else pageNodesRef.current.delete(pageNumber);
   }, []);
 
-  const scrollToContinuousPage = useCallback((page: number) => {
+  const scrollToContinuousPage = useCallback((page: number, intraRatio = 0) => {
     const el = pageNodesRef.current.get(page);
-    if (el) {
+    const container = scrollContainerRef.current;
+    if (!el || !container) return;
+    if (intraRatio > 0.01) {
+      const offsetTop = el.offsetTop + el.offsetHeight * intraRatio - container.clientHeight * 0.15;
+      container.scrollTop = Math.max(0, offsetTop);
+    } else {
       el.scrollIntoView({ block: 'center', behavior: 'auto' });
     }
   }, []);
 
+  const step = flowMode === 'paginated' && doublePage ? 2 : 1;
+
   const goToPage = useCallback(
-    (target: number) => {
+    (target: number, intraRatio = 0) => {
       if (numPages <= 0) return;
       const clamped = Math.max(1, Math.min(numPages, target));
       if (flowMode === 'paginated' && pageTurnAnimation && clamped !== currentPageRef.current) {
@@ -501,25 +593,76 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
       setDirection(clamped >= currentPageRef.current ? 'next' : 'prev');
       setCurrentPage(clamped);
       currentPageRef.current = clamped;
-      emitLocation(clamped, numPages);
+      emitLocation(clamped, numPages, intraRatio);
       if (flowMode === 'scrolled') {
-        scrollToContinuousPage(clamped);
+        scrollToContinuousPage(clamped, intraRatio);
+      } else if (paginatedScrollRef.current) {
+        paginatedScrollRef.current.scrollTop = 0;
+        paginatedScrollRef.current.scrollLeft = 0;
       }
     },
     [numPages, flowMode, pageTurnAnimation, emitLocation, scrollToContinuousPage],
   );
 
+  const getPageThumbnail = useCallback(
+    async (pageNumber: number): Promise<string | null> => {
+      if (!pdfDoc || pageNumber < 1 || pageNumber > pdfDoc.numPages) return null;
+      const cached = thumbCacheRef.current.get(pageNumber);
+      if (cached) return cached;
+      const inflight = thumbInflightRef.current.get(pageNumber);
+      if (inflight) return inflight;
+
+      const promise = (async () => {
+        try {
+          const page = await pdfDoc.getPage(pageNumber);
+          const vp = page.getViewport({ scale: 0.22 });
+          const off = document.createElement('canvas');
+          off.width = Math.max(1, Math.floor(vp.width));
+          off.height = Math.max(1, Math.floor(vp.height));
+          const ctx = off.getContext('2d');
+          if (!ctx) return null;
+          await page.render({ canvas: off, canvasContext: ctx, viewport: vp }).promise;
+          const url = off.toDataURL('image/jpeg', 0.58);
+          if (thumbCacheRef.current.size > 160) {
+            const firstKey = thumbCacheRef.current.keys().next().value;
+            if (firstKey !== undefined) thumbCacheRef.current.delete(firstKey);
+          }
+          thumbCacheRef.current.set(pageNumber, url);
+          return url;
+        } catch {
+          return null;
+        } finally {
+          thumbInflightRef.current.delete(pageNumber);
+        }
+      })();
+
+      thumbInflightRef.current.set(pageNumber, promise);
+      return promise;
+    },
+    [pdfDoc],
+  );
+
   useImperativeHandle(ref, () => ({
-    prev: () => goToPage(currentPageRef.current - 1),
-    next: () => goToPage(currentPageRef.current + 1),
+    prev: () => goToPage(currentPageRef.current - step),
+    next: () => goToPage(currentPageRef.current + step),
+    prevChapter: () => {
+      const chap = computeChapterProgressByPage(tocRef.current, currentPageRef.current, numPages);
+      if (chap.prev?.pageNumber) goToPage(chap.prev.pageNumber);
+    },
+    nextChapter: () => {
+      const chap = computeChapterProgressByPage(tocRef.current, currentPageRef.current, numPages);
+      if (chap.next?.pageNumber) goToPage(chap.next.pageNumber);
+    },
+    goToPage: (page: number) => goToPage(page),
     goToLocator: (locator: string) => {
-      const parsed = Number.parseInt(locator, 10);
-      if (Number.isFinite(parsed)) goToPage(parsed);
+      const parsed = parsePdfLocator(locator);
+      goToPage(parsed.page, parsed.ratio);
     },
     goToFraction: (fraction: number) => {
       if (numPages <= 0) return;
       goToPage(pageFromFraction(fraction, numPages));
     },
+    getPageThumbnail,
     search: async (query: string): Promise<ReaderSearchHit[]> => {
       if (!pdfDoc) return [];
       const needle = query.toLowerCase();
@@ -549,8 +692,11 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   useEffect(() => {
     let cancelled = false;
     const cache = cacheRef.current;
+    const thumbCache = thumbCacheRef.current;
     cache.clear();
+    thumbCache.clear();
     lastRenderedBitmapRef.current = null;
+    tocRef.current = [];
 
     const openPdf = async () => {
       setLoading(true);
@@ -580,56 +726,28 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
         setPdfDoc(doc);
         setNumPages(doc.numPages);
 
-        const startPage = (() => {
-          const parsed = initialLocator ? Number.parseInt(initialLocator, 10) : 1;
-          return Number.isFinite(parsed) ? Math.max(1, Math.min(doc.numPages, parsed)) : 1;
-        })();
+        const parsed = parsePdfLocator(initialLocator);
+        const startPage = Math.max(1, Math.min(doc.numPages, parsed.page));
+        initialRatioRef.current = parsed.ratio;
         setCurrentPage(startPage);
         currentPageRef.current = startPage;
-        emitLocation(startPage, doc.numPages);
+        emitLocation(startPage, doc.numPages, parsed.ratio);
         setLoading(false);
 
         const outline = await doc.getOutline().catch(() => null);
-        if (!cancelled && outline) {
-          const toc: TocItem[] = [];
-          for (const item of outline.slice(0, 80)) {
-            let pageIndex = 1;
-            try {
-              if (item.dest) {
-                const dest =
-                  typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
-                if (dest && dest[0]) {
-                  pageIndex = (await doc.getPageIndex(dest[0] as never)) + 1;
-                }
-              }
-            } catch {
-              pageIndex = 1;
-            }
-            toc.push({ label: item.title, href: String(pageIndex) });
+        if (!cancelled && outline && outline.length > 0) {
+          const toc = await resolveOutlineTree(doc, outline as OutlineNode[]);
+          if (!cancelled) {
+            tocRef.current = toc;
+            onTocLoaded(toc);
+            emitLocation(currentPageRef.current, doc.numPages, initialRatioRef.current);
           }
-          onTocLoaded(toc);
+        } else if (!cancelled) {
+          onTocLoaded([]);
         }
 
-        const thumbs: Array<{ index: number; label: string; src: string }> = [];
-        const thumbCount = Math.min(doc.numPages, 24);
-        for (let p = 1; p <= thumbCount; p += 1) {
-          if (cancelled) break;
-          const page = await doc.getPage(p);
-          const vp = page.getViewport({ scale: 0.2 });
-          const off = document.createElement('canvas');
-          off.width = vp.width;
-          off.height = vp.height;
-          const ctx = off.getContext('2d');
-          if (ctx) {
-            await page.render({ canvas: off, canvasContext: ctx, viewport: vp }).promise;
-            thumbs.push({
-              index: p - 1,
-              label: `Pág. ${p}`,
-              src: off.toDataURL('image/jpeg', 0.55),
-            });
-          }
-        }
-        if (!cancelled) onThumbnailsLoaded(thumbs);
+        // Notifica lista vazia ou apenas as primeiras prévias; o restante é lazy via getPageThumbnail!
+        if (!cancelled) onThumbnailsLoaded([]);
       } catch (err) {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -641,10 +759,12 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     return () => {
       cancelled = true;
       activeRenderTaskRef.current?.cancel();
+      secondRenderTaskRef.current?.cancel();
       prefetchTaskRef.current?.cancel();
       if (prefetchTimerRef.current !== null) window.clearTimeout(prefetchTimerRef.current);
       if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
       cache.clear();
+      thumbCache.clear();
       void loadingTaskRef.current?.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -652,22 +772,35 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
 
   const isMobileStage = stageSize.width < 640;
   const targetContinuousWidth = useMemo(() => {
-    const base = computeTargetPageWidth(stageSize.width, isMobileStage);
+    const base = computeTargetPageWidth(stageSize.width, isMobileStage, {
+      isTouchLandscape,
+      fitWidthFull: fitMode === 'width' && isTouchLandscape,
+    });
     return Math.max(240, Math.round(base * zoom));
-  }, [stageSize.width, isMobileStage, zoom]);
+  }, [stageSize.width, isMobileStage, isTouchLandscape, fitMode, zoom]);
 
   const computePaginatedScale = useCallback(
     (baseWidth: number, baseHeight: number): number => {
+      const spreadWidth =
+        doublePage && flowMode === 'paginated'
+          ? Math.max(180, Math.floor((stageSize.width - 12) / 2))
+          : stageSize.width;
       if (fitMode === 'height') {
         return Math.max(0.25, ((stageSize.height - 4) / Math.max(baseHeight, 1)) * zoom);
       }
       if (fitMode === 'original') {
         return Math.max(0.25, zoom);
       }
-      const targetW = computeTargetPageWidth(stageSize.width, isMobileStage);
+      const targetW =
+        doublePage && flowMode === 'paginated'
+          ? spreadWidth
+          : computeTargetPageWidth(stageSize.width, isMobileStage, {
+              isTouchLandscape,
+              fitWidthFull: fitMode === 'width',
+            });
       return Math.max(0.25, (targetW / Math.max(baseWidth, 1)) * zoom);
     },
-    [fitMode, stageSize.width, stageSize.height, isMobileStage, zoom],
+    [fitMode, doublePage, flowMode, stageSize.width, stageSize.height, isMobileStage, isTouchLandscape, zoom],
   );
 
   useEffect(() => {
@@ -675,6 +808,8 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     const epoch = ++renderEpochRef.current;
     activeRenderTaskRef.current?.cancel();
     activeRenderTaskRef.current = null;
+    secondRenderTaskRef.current?.cancel();
+    secondRenderTaskRef.current = null;
     prefetchTaskRef.current?.cancel();
     prefetchTaskRef.current = null;
     if (prefetchTimerRef.current !== null) {
@@ -685,7 +820,8 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const roundedStageW = Math.round(stageSize.width / 8) * 8;
     const roundedStageH = Math.round(stageSize.height / 8) * 8;
-    const keyFor = (p: number) => `${p}:${fitMode}:${zoom.toFixed(2)}:${roundedStageW}x${roundedStageH}:${dpr}`;
+    const keyFor = (p: number) =>
+      `${p}:${fitMode}:${doublePage ? 2 : 1}:${zoom.toFixed(2)}:${roundedStageW}x${roundedStageH}:${dpr}`;
 
     const syncNeighborPreviews = () => {
       setNeighborPreviews({
@@ -713,7 +849,14 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
               if (renderEpochRef.current !== epoch) return;
               const bVp = pObj.getViewport({ scale: 1 });
               const cssScale = computePaginatedScale(bVp.width, bVp.height);
-              const bmp = await renderPageToOffscreen(pdfDoc, target, cssScale, dpr, prefetchTaskRef);
+              const bmp = await renderPageToOffscreen(
+                pdfDoc,
+                target,
+                cssScale,
+                dpr,
+                prefetchTaskRef,
+                false,
+              );
               if (bmp && renderEpochRef.current === epoch) {
                 cacheRef.current.set(keyFor(target), bmp);
                 if (target === currentPage - 1 || target === currentPage + 1) {
@@ -722,7 +865,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
               }
             } catch (err) {
               if (!isCancelledError(err)) {
-                // Silencioso em prefetch para não interromper leitura
+                // Silencioso em prefetch
               }
             }
           }
@@ -735,30 +878,44 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     const currentKey = keyFor(currentPage);
     const cached = cacheRef.current.get(currentKey);
 
-    const applyPageText = async (page: pdfjsLib.PDFPageProxy, cssScale: number) => {
-      const vp = page.getViewport({ scale: cssScale });
-      const spans = await extractPositionedTextSpans(page, vp).catch(() => []);
-      if (!cancelled && renderEpochRef.current === epoch) {
-        setTextSpans(spans);
+    const renderSecondPageIfNeeded = async () => {
+      const rightPageNum = currentPage + 1;
+      if (!doublePage || rightPageNum > numPages) {
+        setSecondaryScale(0);
+        return;
       }
+      const p2 = await pdfDoc.getPage(rightPageNum);
+      if (cancelled || renderEpochRef.current !== epoch) return;
+      const bVp2 = p2.getViewport({ scale: 1 });
+      const cssScale2 = computePaginatedScale(bVp2.width, bVp2.height);
+      const bmp2 = await renderPageToOffscreen(
+        pdfDoc,
+        rightPageNum,
+        cssScale2,
+        dpr,
+        secondRenderTaskRef,
+        false,
+      );
+      if (cancelled || !bmp2 || renderEpochRef.current !== epoch) return;
+      if (secondCanvasRef.current) {
+        drawBitmapToCanvas(secondCanvasRef.current, bmp2);
+      }
+      setSecondaryScale(cssScale2);
     };
 
     if (cached) {
-      const canvas = singleCanvasRef.current;
-      if (canvas) {
-        drawBitmapToCanvas(canvas, cached);
+      if (singleCanvasRef.current) {
+        drawBitmapToCanvas(singleCanvasRef.current, cached);
       }
       lastRenderedBitmapRef.current = cached;
+      setPrimaryScale(cached.cssScale);
+      setCurrentDataUrl(cached.dataUrl);
       window.requestAnimationFrame(() => {
         if (!cancelled && renderEpochRef.current === epoch) {
           syncNeighborPreviews();
         }
       });
-      void pdfDoc.getPage(currentPage).then((page) => {
-        if (cancelled || renderEpochRef.current !== epoch) return;
-        const baseVp = page.getViewport({ scale: 1 });
-        return applyPageText(page, computePaginatedScale(baseVp.width, baseVp.height));
-      });
+      void renderSecondPageIfNeeded();
       schedulePrefetch();
       return () => {
         cancelled = true;
@@ -771,17 +928,25 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
         if (cancelled || renderEpochRef.current !== epoch) return;
         const baseVp = page.getViewport({ scale: 1 });
         const cssScale = computePaginatedScale(baseVp.width, baseVp.height);
-        const bmp = await renderPageToOffscreen(pdfDoc, currentPage, cssScale, dpr, activeRenderTaskRef);
+        const bmp = await renderPageToOffscreen(
+          pdfDoc,
+          currentPage,
+          cssScale,
+          dpr,
+          activeRenderTaskRef,
+          pageTurnAnimation && !doublePage,
+        );
         if (cancelled || !bmp || renderEpochRef.current !== epoch) return;
 
         cacheRef.current.set(currentKey, bmp);
         lastRenderedBitmapRef.current = bmp;
-        const canvas = singleCanvasRef.current;
-        if (canvas) {
-          drawBitmapToCanvas(canvas, bmp);
+        if (singleCanvasRef.current) {
+          drawBitmapToCanvas(singleCanvasRef.current, bmp);
         }
+        setPrimaryScale(bmp.cssScale);
+        setCurrentDataUrl(bmp.dataUrl);
         syncNeighborPreviews();
-        await applyPageText(page, cssScale);
+        await renderSecondPageIfNeeded();
         schedulePrefetch();
       })
       .catch((err) => {
@@ -793,17 +958,31 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     return () => {
       cancelled = true;
       activeRenderTaskRef.current?.cancel();
+      secondRenderTaskRef.current?.cancel();
       prefetchTaskRef.current?.cancel();
       if (prefetchTimerRef.current !== null) {
         window.clearTimeout(prefetchTimerRef.current);
       }
     };
-  }, [pdfDoc, currentPage, numPages, flowMode, fitMode, zoom, stageSize, computePaginatedScale]);
+  }, [
+    pdfDoc,
+    currentPage,
+    numPages,
+    flowMode,
+    fitMode,
+    doublePage,
+    zoom,
+    stageSize,
+    pageTurnAnimation,
+    computePaginatedScale,
+  ]);
 
   useEffect(() => {
     if (flowMode !== 'scrolled' || !pdfDoc) return;
     const target = currentPageRef.current;
-    const timer = window.setTimeout(() => scrollToContinuousPage(target), 40);
+    const ratio = initialRatioRef.current;
+    initialRatioRef.current = 0;
+    const timer = window.setTimeout(() => scrollToContinuousPage(target, ratio), 60);
     return () => window.clearTimeout(timer);
   }, [flowMode, pdfDoc, scrollToContinuousPage]);
 
@@ -827,23 +1006,28 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
       boxes.sort((a, b) => a.page - b.page);
 
       const centered = findCenteredPageNumber(container.scrollTop, container.clientHeight, boxes);
+      const activeBox = boxes.find((b) => b.page === centered);
+      const intraRatio =
+        activeBox && activeBox.height > 0
+          ? Math.max(0, Math.min(1, (container.scrollTop - activeBox.top) / activeBox.height))
+          : 0;
+
       if (centered !== currentPageRef.current) {
         currentPageRef.current = centered;
         setCurrentPage(centered);
-        emitLocation(centered, numPages);
       }
+      emitLocation(centered, numPages, intraRatio);
     });
   }, [numPages, emitLocation]);
 
   const handleContainerClick = (e: MouseEvent<HTMLDivElement>) => {
-    if (disableTapZones) return;
-    // Ignora click residual gerado imediatamente após finalizar seleção de texto.
+    if (disableTapZones || shouldSuppressClick()) return;
     if (performance.now() - lastSelectionAtRef.current < 320) return;
     const sel = window.getSelection()?.toString() ?? '';
     if (sel.trim().length > 0) return;
     onTextSelectedRef.current?.(null);
-    const w = e.currentTarget.clientWidth || window.innerWidth;
-    const ratio = e.clientX / Math.max(w, 1);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / Math.max(rect.width, 1);
     if (ratio < 0.25) onSideTap?.('left');
     else if (ratio > 0.75) onSideTap?.('right');
     else onCenterTap?.();
@@ -879,9 +1063,10 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
           ref={scrollContainerRef}
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
-          className="h-full w-full overflow-y-auto overflow-x-auto bg-[#18191B]"
+          {...gestureHandlers}
+          className="h-full w-full overflow-auto bg-[#18191B]"
         >
-          <div className="mx-auto flex flex-col items-center gap-2 py-1">
+          <div className="flex min-w-full flex-col items-center gap-2 py-1">
             {Array.from({ length: numPages }).map((_, idx) => {
               const p = idx + 1;
               return (
@@ -905,39 +1090,76 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     );
   }
 
+  const showRightPage = doublePage && currentPage < numPages;
+  const allowInteractiveTurn = pageTurnAnimation && !disableTapZones && zoom <= 1.02;
+
   return (
-    <div
-      ref={stageRef}
-      onClick={handleContainerClick}
-      className="flex h-full w-full items-center justify-center overflow-auto bg-[#18191B]"
-    >
-      <PageTurnAnimator
-        pageKey={currentPage}
-        direction={direction}
-        enabled={pageTurnAnimation}
-        interactive
-        disabled={disableTapZones}
-        canPrev={currentPage > 1}
-        canNext={currentPage < numPages}
-        previousContent={prevBitmap ? <CanvasMirror source={prevBitmap} /> : undefined}
-        prevPreview={neighborPreviews.prev ? <CanvasMirror source={neighborPreviews.prev} /> : undefined}
-        nextPreview={neighborPreviews.next ? <CanvasMirror source={neighborPreviews.next} /> : undefined}
-        onTurnPrev={() => goToPage(currentPageRef.current - 1)}
-        onTurnNext={() => goToPage(currentPageRef.current + 1)}
+    <div ref={stageRef} className="h-full w-full bg-[#18191B]">
+      <div
+        ref={paginatedScrollRef}
+        onClick={handleContainerClick}
+        {...gestureHandlers}
+        className="flex h-full w-full overflow-auto bg-[#18191B]"
       >
-        <div className="relative inline-block">
-          <canvas ref={singleCanvasRef} className="block max-w-full bg-white" />
-          <PdfHighlightOverlay locatorKey={String(currentPage)} />
-          <PdfPageTextLayer
-            pageNumber={currentPage}
-            numPages={numPages}
-            spans={textSpans}
-            disabled={disableTapZones}
-            onEmitSelection={handleEmitSelection}
-          />
-          <PageInkOverlay locatorKey={String(currentPage)} isLightBackground />
+        <div className="m-auto flex min-h-full min-w-full items-center justify-center">
+          <PageTurnAnimator
+            pageKey={currentPage}
+            direction={direction}
+            enabled={pageTurnAnimation}
+            interactive={allowInteractiveTurn}
+            disabled={disableTapZones || zoom > 1.02}
+            canPrev={currentPage > 1}
+            canNext={currentPage + (doublePage ? 2 : 1) <= numPages || (doublePage && currentPage < numPages)}
+            leafImageSrc={!doublePage ? currentDataUrl : null}
+            prevLeafImageSrc={!doublePage ? (prevBitmap?.dataUrl ?? null) : null}
+            previousContent={prevBitmap ? <CanvasMirror source={prevBitmap} /> : undefined}
+            prevPreview={
+              neighborPreviews.prev ? <CanvasMirror source={neighborPreviews.prev} /> : undefined
+            }
+            nextPreview={
+              neighborPreviews.next ? <CanvasMirror source={neighborPreviews.next} /> : undefined
+            }
+            onTurnPrev={() => goToPage(currentPageRef.current - step)}
+            onTurnNext={() => goToPage(currentPageRef.current + step)}
+          >
+            <div className="flex items-start justify-center gap-1">
+              <div className="relative inline-block shrink-0">
+                <canvas ref={singleCanvasRef} className="block bg-white" />
+                <PdfHighlightOverlay locatorKey={String(currentPage)} />
+                {primaryScale > 0 && (
+                  <OfficialPdfTextLayer
+                    doc={pdfDoc}
+                    pageNumber={currentPage}
+                    numPages={numPages}
+                    cssScale={primaryScale}
+                    disabled={disableTapZones}
+                    onEmitSelection={handleEmitSelection}
+                  />
+                )}
+                <PageInkOverlay locatorKey={String(currentPage)} isLightBackground />
+              </div>
+
+              {showRightPage && (
+                <div className="relative inline-block shrink-0">
+                  <canvas ref={secondCanvasRef} className="block bg-white" />
+                  <PdfHighlightOverlay locatorKey={String(currentPage + 1)} />
+                  {secondaryScale > 0 && (
+                    <OfficialPdfTextLayer
+                      doc={pdfDoc}
+                      pageNumber={currentPage + 1}
+                      numPages={numPages}
+                      cssScale={secondaryScale}
+                      disabled={disableTapZones}
+                      onEmitSelection={handleEmitSelection}
+                    />
+                  )}
+                  <PageInkOverlay locatorKey={String(currentPage + 1)} isLightBackground />
+                </div>
+              )}
+            </div>
+          </PageTurnAnimator>
         </div>
-      </PageTurnAnimator>
+      </div>
     </div>
   );
 });

@@ -2,6 +2,45 @@
 
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 
+## [0.3.0] - 2026-12-24
+
+### Correções Críticas
+- **MOBI e AZW3 estáveis (`foliate-js`):** correção do travamento permanente em `#locked` no `paginator.js` (`try...finally` + validação `#canGoToIndex`), correção de MIME em recursos `KF8`, proteção de `resolveHref`/`splitTOCHref`/`goToTextStart`, zonas de toque calculadas em relação ao viewport visível (fim da alternância próxima/anterior em capítulos longos), deduplicação touch/click, fallback HTTP 206 `Range` em chunks para arquivos > 60 MB, fallback CFI/`fraction` e limpeza `close()`/`destroy()`.
+- **Seleção de texto em PDF:** substituída a camada manual pelo `pdfjsLib.TextLayer` + `setLayerDimensions` oficial do PDF.js (`src/styles/pdfTextLayer.css`), mantendo o texto transparente inclusive em `::selection` e eliminando texto duplo desalinhado em qualquer zoom.
+- **Comentários preservando seleção:** correção do bug de `visibility: 'hidden'` reativo no popover, congelamento da seleção (`frozenSelection`) enquanto o campo está aberto e reposicionamento compatível com `visualViewport` (teclado virtual no Android).
+- **Ajustes de página em HQ/Mangá:** correção real dos modos **Largura** (preenche a largura útil com rolagem vertical), **Altura** (página inteira sem corte) e **Original** (tamanho natural em pixels com rolagem e pan 2D sem corte e sem conflito com arraste de virada).
+- **Área segura nativa no Android:** variáveis globais `--safe-top/bottom/left/right` aplicadas nas barras, painéis e navegação mobile, com ponte Kotlin em `MainActivity.kt` (aplicada automaticamente no CI via `scripts/patch-android-mainactivity.mjs`) medindo `systemBars()` e `displayCutout()`.
+
+### Gestos, Telas e Atalhos
+- **Zoom por pinça, pan e toque duplo:** controlador unificado por Pointer Events (`useViewportZoomPan`) em PDF e HQ (pinça de 2 dedos centrada nos dedos, inclusive no modo desenho; pan com zoom; toque duplo sem virar página acidentalmente).
+- **Paisagem e tablets HD/Full HD:** modo imersivo automático no Android em paisagem touch, aproveitamento total de largura em paisagem, opção de **página dupla** em HQ, PDF e livros refluíveis, detecção de `pointer: coarse` para tablets e grade da Biblioteca até 6 colunas.
+- **Atalhos no PC e modal de ajuda:** `←/→`, `PageUp/Down`, `Espaço/Shift+Espaço`, `Home/End`, `Ctrl +/-/0`, `F11` (tela cheia nativa Tauri), `Ctrl+F`, `G` (ir para página), `T` (sumário), `B` (marcador), `D` (desenho), `?` (atalhos) e `Esc`, com encaminhamento de `keydown` de dentro do iframe em livros refluíveis.
+- **Orientação de leitura:** controle **Horizontal (páginas)** / **Vertical (rolagem)** sincronizado com o fluxo do leitor.
+
+### Navegação Avançada e Animação
+- **Ir para página específica:** modal numérico (`G` ou clicando no indicador de página no rodapé) com opção direta ou **Espiar (Page Flip)**.
+- **Localização e posição exata:** exibição de capítulo, página, total, porcentagem e progresso do capítulo, com offset vertical exato salvo em PDF contínuo (`page@ratio`).
+- **Sumário interativo:** árvore recursiva recolhível com auto-expansão do capítulo ativo, busca instantânea, destaque `aria-current="location"`, página inicial e barra/porcentagem por capítulo.
+- **Capítulos anterior/próximo:** botões dedicados na barra inferior quando a obra possui sumário.
+- **Pré-visualização em miniaturas:** geração sob demanda com cache LRU em PDF (sem limite de 24 páginas), `IntersectionObserver` na aba Páginas, cartão ampliado com **Espiar / Ir para pág. X** e miniatura flutuante ao passar/arrastar na barra de progresso.
+- **Page Flip:** modo de espiada que congela o salvamento de progresso no SQLite e exibe pílula flutuante com **Voltar para onde eu estava** e **Continuar daqui**.
+- **Animação de folha curva:** malha em 14 faixas verticais com curvatura senoidal, verso visível após 90°, iluminação direcional, sombra projetada difusa e cancelamento no meio (protótipo interativo em PoCs → **Folha Curva** e integrado em HQ e PDF página simples; transição suave do `foliate-js` em livros refluíveis).
+
+### Aparência e Conforto Visual
+- **Peso da fonte:** ajuste contínuo `300–700` (passo `50`) para textos refluíveis; desabilitado com explicação em PDF e HQ.
+- **Brilho no leitor:** controle nativo da janela no Android (com restauração automática ao sair/pausar) e overlay de escurecimento não-destrutivo no desktop.
+- **Temperatura de luz:** filtro contínuo de fria (`-100`) a quente (`+100`) sem alterar o arquivo, com opacidade reduzida em Preto (OLED) para preservar contraste.
+
+### Dicionário Bilíngue Offline (WikDict) e Histórico
+- **6 pares offline (PT, EN, ES):** download opcional sob demanda dos pacotes oficiais **WikDict (Wiktionary / DBnary · FreeDict+WikDict)** sob licença **CC BY-SA 4.0** (`en-pt`, `pt-en`, `en-es`, `es-en`, `pt-es`, `es-pt`), indexados em SQLite local com atribuição visível em Ajustes e no card do leitor.
+- **Lematizador morfológico e fallback reverso:** reconhecimento de formas flexionadas em EN/PT/ES (ex.: `went → go`, `hicieron → hacer`, `fizeram → fazer`, `fazê-lo → fazer`), fallback automático no índice reverso do par inverso instalado, detecção inicial pelo idioma do livro e par lembrado por obra.
+- **Histórico de consultas e backup v5:** migração SQLite **v5** (`dictionary_history`), aba **Histórico do dicionário** em Anotações com busca, filtro por obra, data, abrir obra, exclusão individual e limpeza com confirmação — incluído automaticamente no Backup e Restauração.
+
+### CI / Releases
+- **Build automático no push para `main`:** o workflow GitHub Actions agora gera automaticamente os instaladores Desktop (Windows, macOS universal, Linux) e o APK Android assinado ao enviar commits para `main` ou tags `v*`, preenchendo as notas da release diretamente a partir deste `CHANGELOG.md`.
+
+---
+
 ## [0.2.0] - 2026-12-24
 
 ### Leitor

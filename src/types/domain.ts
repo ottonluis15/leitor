@@ -193,16 +193,23 @@ export type ReaderMarginSize = 'small' | 'medium' | 'large';
 export type ReaderTextAlign = 'left' | 'justify';
 export type ComicFitMode = 'height' | 'width' | 'original';
 
+export type DictionaryPairId = 'pt-en' | 'pt-es' | 'en-pt' | 'en-es' | 'es-pt' | 'es-en';
+
 export interface ReaderPreferences {
   flowMode: ReaderFlowMode;
   pageTurnAnimation: boolean;
   fontFamily: ReaderFontFamily;
   fontSizePx: number;
+  fontWeight: number;
   lineHeight: number;
   marginSize: ReaderMarginSize;
   textAlign: ReaderTextAlign;
   defaultMangaRtl: boolean;
+  brightness: number;
+  lightTemperature: number;
 }
+
+export type ReadingOrientation = 'horizontal' | 'vertical';
 
 export interface PerBookReaderPrefs {
   rtl?: boolean;
@@ -210,6 +217,8 @@ export interface PerBookReaderPrefs {
   fitMode?: ComicFitMode;
   zoom?: number;
   flowMode?: ReaderFlowMode;
+  readingOrientation?: ReadingOrientation;
+  dictionaryPair?: DictionaryPairId;
 }
 
 export interface SavedAppearancePreset {
@@ -421,4 +430,79 @@ export interface BackupRestoreSummary {
   coversRestored: number;
   missingBooksCount: number;
   schemaVersion: number;
+}
+
+export interface DictionaryPairInfo {
+  id: DictionaryPairId;
+  sourceLang: 'pt' | 'en' | 'es';
+  targetLang: 'pt' | 'en' | 'es';
+  label: string;
+  sourceName: string;
+  license: string;
+  licenseUrl: string;
+  downloadUrl: string;
+  estimatedEntries: number;
+  estimatedSizeBytes: number;
+  installed: boolean;
+  installedEntries: number;
+  installedSizeBytes: number;
+  coverageNote: string | null;
+}
+
+export interface DictionarySense {
+  gloss: string | null;
+  translations: string[];
+  examples: string[];
+}
+
+export interface DictionaryEntry {
+  headword: string;
+  ipa: string | null;
+  pos: string | null;
+  senses: DictionarySense[];
+}
+
+export interface DictionaryLookupResult {
+  query: string;
+  pair: DictionaryPairId;
+  matchedLemma: string | null;
+  viaReverse: boolean;
+  reversePair: DictionaryPairId | null;
+  sourceName: string;
+  license: string;
+  entries: DictionaryEntry[];
+  pairInstalled: boolean;
+}
+
+export interface DictionaryLookupInput {
+  word: string;
+  pair: DictionaryPairId;
+  bookId?: string | null;
+  bookTitle?: string | null;
+  recordHistory?: boolean;
+}
+
+export interface DictionaryHistoryItem {
+  id: string;
+  word: string;
+  lemma: string | null;
+  pair: DictionaryPairId;
+  bookId: string | null;
+  bookTitle: string | null;
+  definitionPreview: string | null;
+  lookedUpAt: number;
+}
+
+export interface DictionaryHistoryQuery {
+  search?: string;
+  bookId?: string;
+  pair?: DictionaryPairId;
+  limit?: number;
+}
+
+export interface DictionaryProgressEvent {
+  pair: DictionaryPairId;
+  stage: 'downloading' | 'indexing' | 'done' | 'error';
+  percent: number;
+  message: string;
 }

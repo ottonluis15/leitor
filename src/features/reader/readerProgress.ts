@@ -1,3 +1,6 @@
+import type { ComicFitMode } from '@/types/domain';
+import type { TocItem } from './readerTypes';
+
 export interface PageLayoutBox {
   page: number;
   top: number;
@@ -72,12 +75,25 @@ export function findCenteredPageNumber(
   return bestPage;
 }
 
+export interface TargetPageWidthOptions {
+  isTouchLandscape?: boolean;
+  fitWidthFull?: boolean;
+}
+
 /**
- * Largura padrão alvo da página no leitor: ~670 px em desktop (1920x1080)
- * e largura total no celular.
+ * Largura padrão alvo da página no leitor:
+ * - ~670 px em desktop (1920x1080)
+ * - largura total no celular e em paisagem touch (ou quando fitWidthFull estiver ativo).
  */
-export function computeTargetPageWidth(stageWidth: number, isMobile: boolean): number {
+export function computeTargetPageWidth(
+  stageWidth: number,
+  isMobile: boolean,
+  options?: TargetPageWidthOptions,
+): number {
   if (stageWidth <= 0) return 360;
+  if (options?.fitWidthFull || options?.isTouchLandscape) {
+    return Math.max(240, stageWidth);
+  }
   if (isMobile || stageWidth < 640) {
     return Math.max(240, stageWidth);
   }
@@ -85,4 +101,150 @@ export function computeTargetPageWidth(stageWidth: number, isMobile: boolean): n
     return Math.min(stageWidth - 24, 670);
   }
   return Math.max(320, stageWidth - 16);
+}
+
+export interface ComicDimensions {
+  width: number;
+  height: number;
+}
+
+/**
+ * Calcula dimensões reais em pixels para cada modo de ajuste em HQ/mangá:
+ * - width: ocupa toda a largura disponível (ou metade por página em página dupla) com rolagem vertical
+ * - height: mostra a página inteira na altura do container sem corte
+ * - original: tamanho natural real da imagem (naturalWidth × naturalHeight) × zoom
+ */
+export function computeComicImageDimensions(
+  fitMode: ComicFitMode,
+  stage: { width: number; height: number },
+  natural: { width: number; height: number } | null,
+  zoom: number,
+  doublePage = false,
+): ComicDimensions {
+  const safeZoom = Math.max(0.25, Math.min(4, Number.isFinite(zoom) ? zoom : 1));
+  const stageW = Math.max(240, stage.width);
+  const stageH = Math.max(200, stage.height - 4);
+  const gap = doublePage ? 4 : 0;
+  const availW = doublePage ? Math.max(120, Math.floor((stageW - gap) / 2)) : stageW;
+
+  const natW = natural && natural.width > 0 ? natural.width : availW;
+  const natH = natural && natural.height > 0 ? natural.height : stageH;
+  const aspect = natW / Math.max(natH, 1);
+
+  if (fitMode === 'original') {
+    return {
+      width: Math.max(1, Math.round(natW * safeZoom)),
+      height: Math.max(1, Math.round(natH * safeZoom)),
+    };
+  }
+
+  if (fitMode === 'width') {
+    const w = Math.max(1, Math.round(availW * safeZoom));
+    return {
+      width: w,
+      height: Math.max(1, Math.round(w / Math.max(aspect, 0.1))),
+    };
+  }
+
+  // fitMode === 'height': contém a página inteira na altura (e não extrapola a largura em zoom 1x)
+  let h = Math.max(1, Math.round(stageH * safeZoom));
+  let w = Math.max(1, Math.round(h * aspect));
+  if (safeZoom <= 1.001 && w > availW) {
+    w = availW;
+    h = Math.max(1, Math.round(w / Math.max(aspect, 0.1)));
+  }
+  return { width: w, height: h };
+}
+
+/**
+ * Achata o sumário hierárquico em ordem de leitura preservando dados de página/fração.
+ */
+export function flattenToc(items: TocItem[]): TocItem[] {
+  const out: TocItem[] = [];
+  const walk = (list: TocItem[]) => {
+    for (const item of list) {
+      out.push(item);
+      if (item.subitems && item.subitems.length > 0) {
+        walk(item.subitems);
+      }
+    }
+  };
+  walk(items);
+  return out;
+}
+
+/**
+ * Resolve o capítulo atual e seu progresso percentual interno com base na página atual.
+ */
+export function computeChapterProgressByPage(
+  toc: TocItem[],
+  currentPage: number,
+  totalPages: number,
+): { item: TocItem | null; progress: number; prev: TocItem | null; next: TocItem | null } {
+  const flat = flattenToc(toc).filter(
+    (item): item is TocItem & { pageNumber: number } =>
+      typeof item.pageNumber === 'number' && Number.isFinite(item.pageNumber) && item.pageNumber > 0,
+  );
+  if (flat.length === 0 || totalPages <= 0) {
+    return { item: null, progress: 0, prev: null, next: null };
+  }
+
+  let activeIdx = -1;
+  for (let i = 0; i < flat.length; i += 1) {
+    if (flat[i]!.pageNumber <= currentPage) activeIdx = i;
+    else break;
+  }
+
+  if (activeIdx < 0) {
+    return { item: null, progress: 0, prev: null, next: flat[0] ?? null };
+  }
+
+  const active = flat[activeIdx]!;
+  const next = activeIdx + 1 < flat.length ? flat[activeIdx + 1]! : null;
+  const prev = activeIdx - 1 >= 0 ? flat[activeIdx - 1]! : null;
+  const endPage = next ? Math.max(active.pageNumber, next.pageNumber - 1) : totalPages;
+  const span = Math.max(1, endPage - active.pageNumber + 1);
+  const elapsed = Math.max(1, Math.min(span, currentPage - active.pageNumber + 1));
+  const progress = Math.round((elapsed / span) * 100);
+
+  return { item: active, progress, prev, next };
+}
+
+/**
+ * Calcula a fração horizontal [0..1] relativa ao container visível do leitor,
+ * mesmo quando o iframe interno do foliate-paginator foi expandido para 30.000+ px.
+ */
+export function computeVisibleTapRatio(
+  clickClientX: number,
+  frameLeft: number,
+  hostLeft: number,
+  hostWidth: number,
+): number {
+  const safeWidth = Math.max(1, hostWidth);
+  const xInHost = frameLeft + clickClientX - hostLeft;
+  return Math.max(0, Math.min(1, xInHost / safeWidth));
+}
+
+/**
+ * Serializa locator de PDF contínuo preservando o offset vertical exato dentro da página.
+ */
+export function formatPdfContinuousLocator(page: number, intraPageRatio: number): string {
+  const safePage = Math.max(1, Math.round(page));
+  const safeRatio = Math.max(0, Math.min(1, intraPageRatio));
+  if (safeRatio <= 0.01) return String(safePage);
+  return `${safePage}@${safeRatio.toFixed(3)}`;
+}
+
+/**
+ * Lê locator de PDF tanto no formato legado ("12") quanto no exato ("12@0.350").
+ */
+export function parsePdfLocator(locator: string | null): { page: number; ratio: number } {
+  if (!locator) return { page: 1, ratio: 0 };
+  const [pagePart, ratioPart] = locator.split('@');
+  const page = Number.parseInt(pagePart ?? '', 10);
+  const ratio = ratioPart ? Number.parseFloat(ratioPart) : 0;
+  return {
+    page: Number.isFinite(page) && page >= 1 ? page : 1,
+    ratio: Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0,
+  };
 }

@@ -62,6 +62,8 @@ export function buildReflowCss(
 
   const stack = fontStackFor(prefs.fontFamily);
   const pad = marginPxFor(prefs.marginSize);
+  const weight = Math.max(300, Math.min(700, Math.round(prefs.fontWeight ?? 400)));
+  const boldWeight = Math.min(900, weight + 200);
 
   return `
 ${fontFaceRules}
@@ -70,6 +72,7 @@ html, body {
   color: ${palette.text} !important;
   font-family: ${stack} !important;
   font-size: ${prefs.fontSizePx}px !important;
+  font-weight: ${weight} !important;
   line-height: ${prefs.lineHeight} !important;
   text-align: ${prefs.textAlign} !important;
 }
@@ -78,9 +81,13 @@ body {
 }
 p, li, blockquote, dd, dt {
   font-family: inherit !important;
+  font-weight: inherit !important;
   color: inherit !important;
   line-height: ${prefs.lineHeight} !important;
   text-align: ${prefs.textAlign} !important;
+}
+strong, b, h1, h2, h3, h4, h5, h6 {
+  font-weight: ${boldWeight} !important;
 }
 a {
   color: ${palette.accentText} !important;

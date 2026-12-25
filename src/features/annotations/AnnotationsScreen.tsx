@@ -15,6 +15,7 @@ import { DrawingPreview } from '@/components/annotations/DrawingPreview';
 import { FilterChip } from '@/components/common/FilterChip';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
+import { DictionaryHistoryTab } from './DictionaryHistoryTab';
 import type {
   AnnotationItem,
   AnnotationKind,
@@ -31,6 +32,7 @@ const KIND_LABELS: Record<AnnotationKind, string> = {
 export function AnnotationsScreen() {
   const { isTauri, openBookReader, showToast } = useAppStore();
 
+  const [activeTab, setActiveTab] = useState<'annotations' | 'dictionary'>('annotations');
   const [items, setItems] = useState<AnnotationItem[]>([]);
   const [books, setBooks] = useState<BookItem[]>([]);
   const [searchInput, setSearchInput] = useState('');
@@ -174,23 +176,62 @@ export function AnnotationsScreen() {
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-text">Anotações</h1>
+          <h1 className="text-2xl font-semibold text-text">
+            {activeTab === 'annotations' ? 'Anotações' : 'Histórico do Dicionário'}
+          </h1>
           <p className="text-sm text-text-muted">
-            {items.length} registro{items.length === 1 ? '' : 's'} entre grifos, notas e desenhos
-            livres.
+            {activeTab === 'annotations'
+              ? `${items.length} registro${items.length === 1 ? '' : 's'} entre grifos, notas e desenhos livres.`
+              : 'Palavras consultadas offline durante a leitura (incluídas no backup).'}
           </p>
         </div>
 
+        {activeTab === 'annotations' && (
+          <button
+            type="button"
+            disabled={exporting || items.length === 0}
+            onClick={() => void handleExportMarkdown()}
+            className="touch-target inline-flex items-center gap-2 rounded-[var(--radius-md)] bg-accent-solid px-4 py-2 text-sm font-medium text-on-accent hover:opacity-90 disabled:opacity-45"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            {exporting ? 'Exportando...' : 'Exportar Markdown'}
+          </button>
+        )}
+      </header>
+
+      <div role="tablist" aria-label="Anotações e histórico" className="flex gap-2 border-b border-border pb-2">
         <button
           type="button"
-          disabled={exporting || items.length === 0}
-          onClick={() => void handleExportMarkdown()}
-          className="touch-target inline-flex items-center gap-2 rounded-[var(--radius-md)] bg-accent-solid px-4 py-2 text-sm font-medium text-on-accent hover:opacity-90 disabled:opacity-45"
+          role="tab"
+          aria-selected={activeTab === 'annotations'}
+          onClick={() => setActiveTab('annotations')}
+          className={`touch-target rounded-[var(--radius-md)] px-4 text-sm font-medium ${
+            activeTab === 'annotations'
+              ? 'bg-accent-solid text-on-accent'
+              : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+          }`}
         >
-          <Download className="h-4 w-4" aria-hidden="true" />
-          {exporting ? 'Exportando...' : 'Exportar Markdown'}
+          Anotações ({items.length})
         </button>
-      </header>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'dictionary'}
+          onClick={() => setActiveTab('dictionary')}
+          className={`touch-target rounded-[var(--radius-md)] px-4 text-sm font-medium ${
+            activeTab === 'dictionary'
+              ? 'bg-accent-solid text-on-accent'
+              : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+          }`}
+        >
+          Histórico do dicionário
+        </button>
+      </div>
+
+      {activeTab === 'dictionary' ? (
+        <DictionaryHistoryTab books={books} />
+      ) : (
+      <>
 
       <section className="space-y-3 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-center">
@@ -410,6 +451,8 @@ export function AnnotationsScreen() {
             );
           })}
         </ul>
+      )}
+      </>
       )}
     </div>
   );

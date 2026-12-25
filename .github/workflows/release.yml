@@ -2,9 +2,15 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -27,15 +33,35 @@ jobs:
         run: |
           VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           TAG="v${VERSION}"
+          BODY_FILE="${RUNNER_TEMP}/release-notes.md"
+          node - "$VERSION" "$BODY_FILE" <<'NODE_EOF'
+          const fs = require('fs');
+          const version = process.argv[2];
+          const outFile = process.argv[3];
+          const fallback = 'Instaladores desktop (Windows, macOS, Linux) e Android (.apk) gerados automaticamente via GitHub Actions. Veja o CHANGELOG.md para detalhes.';
+          let body = fallback;
+          try {
+            const md = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const esc = version.replace(/\./g, '\\.');
+            const re = new RegExp('## \\[' + esc + '\\][^\\n]*\\n([\\s\\S]*?)(?=\\n---\\n|\\n## \\[|$)');
+            const m = md.match(re);
+            if (m && m[1] && m[1].trim()) body = m[1].trim();
+          } catch {}
+          fs.writeFileSync(outFile, body, 'utf8');
+          NODE_EOF
           RELEASE_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq "[.[] | select(.tag_name == \"${TAG}\" or .name == \"Leitor ${TAG}\")][0].id // empty")"
           if [ -z "$RELEASE_ID" ]; then
             RELEASE_ID="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="${TAG}" \
               -f name="Leitor ${TAG}" \
-              -f body="Instaladores desktop (Windows, macOS, Linux) e Android (.apk) gerados automaticamente via GitHub Actions. Veja o README para detalhes." \
+              -F body=@"${BODY_FILE}" \
               -F draft=true \
               -F prerelease=false \
               --jq .id)"
+          else
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+              -f name="Leitor ${TAG}" \
+              -F body=@"${BODY_FILE}" > /dev/null
           fi
           if [ -z "$RELEASE_ID" ]; then
             echo "::error::Não foi possível obter o ID da release para ${TAG}."
@@ -144,6 +170,9 @@ jobs:
 
       - name: Initialize Android project
         run: npx tauri android init --ci
+
+      - name: Patch Android MainActivity (safe area, immersive mode, brightness)
+        run: node scripts/patch-android-mainactivity.mjs
 
       - name: Build Android APK (arm64)
         run: npx tauri android build --apk --target aarch64

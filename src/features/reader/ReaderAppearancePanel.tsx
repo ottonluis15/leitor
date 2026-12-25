@@ -4,9 +4,11 @@ import { DrawingPreview } from '@/components/annotations/DrawingPreview';
 import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { detectBookPlatform } from '@/services/bookProtocol';
 import { useAppStore } from '@/state/useAppStore';
 import { HIGHLIGHT_COLORS, getHighlightColor } from '@/styles/highlightColors';
 import type { ThemeId } from '@/styles/themes';
+import { fontWeightLabel, temperatureLabel } from './visualComfort';
 import type {
   AnnotationItem,
   ComicFitMode,
@@ -292,14 +294,19 @@ export function ReaderAppearancePanel({
         <SavedAppearancesSection compact />
       </section>
 
-      {/* Modo contínuo / paginado + animação */}
+      {/* Orientação / fluxo + página dupla + animação */}
       <section className="space-y-3 border-t border-border pt-4">
-        <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">Fluxo</p>
+        <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+          Orientação de leitura
+        </p>
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => {
-              onChangePerBookPrefs({ flowMode: 'paginated' });
+              onChangePerBookPrefs({
+                flowMode: 'paginated',
+                readingOrientation: 'horizontal',
+              });
               void updateReaderPrefs({ flowMode: 'paginated' });
             }}
             aria-pressed={flowMode === 'paginated'}
@@ -309,12 +316,15 @@ export function ReaderAppearancePanel({
                 : 'border border-border bg-bg-elevated hover:bg-bg-subtle'
             }`}
           >
-            Paginado
+            Horizontal (páginas)
           </button>
           <button
             type="button"
             onClick={() => {
-              onChangePerBookPrefs({ flowMode: 'scrolled' });
+              onChangePerBookPrefs({
+                flowMode: 'scrolled',
+                readingOrientation: 'vertical',
+              });
               void updateReaderPrefs({ flowMode: 'scrolled' });
             }}
             aria-pressed={flowMode === 'scrolled'}
@@ -324,9 +334,21 @@ export function ReaderAppearancePanel({
                 : 'border border-border bg-bg-elevated hover:bg-bg-subtle'
             }`}
           >
-            Contínuo (rolagem)
+            Vertical (rolagem)
           </button>
         </div>
+
+        {(isReflow || isPdf) && flowMode === 'paginated' && (
+          <label className="touch-target flex cursor-pointer items-center justify-between gap-2 text-xs">
+            <span>Página dupla (ideal em paisagem/tablet)</span>
+            <input
+              type="checkbox"
+              checked={Boolean(perBookPrefs.doublePage)}
+              onChange={(e) => onChangePerBookPrefs({ doublePage: e.target.checked })}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+          </label>
+        )}
 
         <label className="touch-target flex cursor-pointer items-center justify-between gap-2 text-xs">
           <span>
@@ -412,6 +434,24 @@ export function ReaderAppearancePanel({
             />
           </label>
 
+          <label className="block space-y-1">
+            <span className="flex items-center justify-between text-xs text-text-muted">
+              <span>Peso da fonte</span>
+              <span>
+                {fontWeightLabel(prefs.fontWeight ?? 400)} ({prefs.fontWeight ?? 400})
+              </span>
+            </span>
+            <input
+              type="range"
+              min={300}
+              max={700}
+              step={50}
+              value={prefs.fontWeight ?? 400}
+              onChange={(e) => void updateReaderPrefs({ fontWeight: Number(e.target.value) })}
+              className="w-full accent-[var(--accent-solid)]"
+            />
+          </label>
+
           <div className="space-y-1.5">
             <span className="text-xs text-text-muted">Margens</span>
             <div className="grid grid-cols-3 gap-1.5">
@@ -459,6 +499,22 @@ export function ReaderAppearancePanel({
           <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
             HQ e Mangá
           </p>
+          <div className="space-y-1 opacity-60">
+            <span className="text-xs text-text-muted">Peso da fonte (indisponível)</span>
+            <input
+              type="range"
+              min={300}
+              max={700}
+              step={50}
+              value={400}
+              disabled
+              aria-disabled="true"
+              className="w-full"
+            />
+            <p className="text-[11px] text-text-muted">
+              Indisponível em PDF e HQs porque as páginas têm layout fixo ou são imagens.
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -535,8 +591,24 @@ export function ReaderAppearancePanel({
       {isPdf && (
         <section className="space-y-3 border-t border-border pt-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">PDF</p>
-          <div className="grid grid-cols-2 gap-2">
-            {(['width', 'height'] as const).map((fit) => (
+          <div className="space-y-1 opacity-60">
+            <span className="text-xs text-text-muted">Peso da fonte (indisponível)</span>
+            <input
+              type="range"
+              min={300}
+              max={700}
+              step={50}
+              value={400}
+              disabled
+              aria-disabled="true"
+              className="w-full"
+            />
+            <p className="text-[11px] text-text-muted">
+              Indisponível em PDF e HQs porque as páginas têm layout fixo ou são imagens.
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(['width', 'height', 'original'] as ComicFitMode[]).map((fit) => (
               <button
                 key={fit}
                 type="button"
@@ -548,7 +620,7 @@ export function ReaderAppearancePanel({
                     : 'border border-border bg-bg-elevated'
                 }`}
               >
-                Ajustar à {fit === 'width' ? 'largura' : 'altura'}
+                {fit === 'width' ? 'Largura' : fit === 'height' ? 'Altura' : 'Original'}
               </button>
             ))}
           </div>
@@ -559,7 +631,7 @@ export function ReaderAppearancePanel({
             <input
               type="range"
               min={0.5}
-              max={2.5}
+              max={3}
               step={0.1}
               value={perBookPrefs.zoom ?? 1}
               onChange={(e) => onChangePerBookPrefs({ zoom: Number(e.target.value) })}
@@ -568,6 +640,68 @@ export function ReaderAppearancePanel({
           </label>
         </section>
       )}
+      {/* Conforto visual: brilho e temperatura de luz (todos os formatos) */}
+      <section className="space-y-3 border-t border-border pt-4">
+        <p className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+          Conforto visual
+        </p>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-text-muted">
+            <span>Brilho ({Math.round((prefs.brightness ?? 1) * 100)}%)</span>
+            <button
+              type="button"
+              onClick={() => void updateReaderPrefs({ brightness: 1 })}
+              className="rounded-[4px] px-1.5 py-0.5 text-[11px] hover:bg-bg-subtle hover:text-text"
+            >
+              100%
+            </button>
+          </div>
+          <input
+            type="range"
+            min={0.15}
+            max={1}
+            step={0.05}
+            value={prefs.brightness ?? 1}
+            aria-label="Brilho da leitura"
+            onChange={(e) => void updateReaderPrefs({ brightness: Number(e.target.value) })}
+            className="w-full accent-[var(--accent-solid)]"
+          />
+          <p className="text-[11px] text-text-muted">
+            {detectBookPlatform() === 'android'
+              ? 'Ajusta o brilho da janela no Android e restaura automaticamente ao sair.'
+              : 'Aplica escurecimento sobre a área de leitura sem alterar o arquivo.'}
+          </p>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-text-muted">
+            <span>Temperatura ({temperatureLabel(prefs.lightTemperature ?? 0)})</span>
+            <button
+              type="button"
+              onClick={() => void updateReaderPrefs({ lightTemperature: 0 })}
+              className="rounded-[4px] px-1.5 py-0.5 text-[11px] hover:bg-bg-subtle hover:text-text"
+            >
+              Neutra
+            </button>
+          </div>
+          <input
+            type="range"
+            min={-100}
+            max={100}
+            step={5}
+            value={prefs.lightTemperature ?? 0}
+            aria-label="Temperatura de luz"
+            onChange={(e) => void updateReaderPrefs({ lightTemperature: Number(e.target.value) })}
+            className="w-full accent-[var(--accent-solid)]"
+          />
+          <div className="flex justify-between text-[10px] text-text-muted">
+            <span>Fria</span>
+            <span>Neutra</span>
+            <span>Quente</span>
+          </div>
+        </div>
+      </section>
         </div>
       )}
     </div>
@@ -582,7 +716,7 @@ export function ReaderAppearancePanel({
         onClick={onClose}
       >
         <div
-          className="max-h-[82vh] w-full overflow-y-auto rounded-t-[var(--radius-lg)] border-t border-border bg-bg p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-xl"
+          className="max-h-[82vh] w-full overflow-y-auto rounded-t-[var(--radius-lg)] border-t border-border bg-bg p-5 pb-[calc(20px+var(--safe-bottom))] pl-[calc(20px+var(--safe-left))] pr-[calc(20px+var(--safe-right))] shadow-xl"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mx-auto mb-4 h-1 w-10 rounded-[var(--radius-pill)] bg-border" aria-hidden="true" />
@@ -600,7 +734,7 @@ export function ReaderAppearancePanel({
       onClick={onClose}
     >
       <aside
-        className="h-full w-80 max-w-[90vw] overflow-y-auto border-l border-border bg-bg p-5 shadow-xl"
+        className="h-full w-80 max-w-[90vw] overflow-y-auto border-l border-border bg-bg p-5 pb-[calc(20px+var(--safe-bottom))] pr-[calc(20px+var(--safe-right))] pt-[calc(20px+var(--safe-top))] shadow-xl md:w-96"
         onClick={(e) => e.stopPropagation()}
       >
         {content}

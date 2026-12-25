@@ -870,16 +870,24 @@ class MOBI6 {
         return url
     }
     resolveHref(href) {
-        const filepos = href.match(/filepos:(.*)/)[1]
+        const match = typeof href === 'string' ? href.match(/filepos:(.*)/) : null
+        if (!match) return { index: 0, anchor: () => 0 }
+        const filepos = match[1]
         const number = Number(filepos)
-        const index = this.#sections.findIndex(section => section.end > number)
+        const index = Number.isFinite(number)
+            ? Math.max(0, this.#sections.findIndex(section => section.end > number))
+            : 0
         const anchor = doc => doc.getElementById(`filepos${filepos}`)
         return { index, anchor }
     }
     splitTOCHref(href) {
-        const filepos = href.match(/filepos:(.*)/)[1]
+        const match = typeof href === 'string' ? href.match(/filepos:(.*)/) : null
+        if (!match) return [0, null]
+        const filepos = match[1]
         const number = Number(filepos)
-        const index = this.#sections.findIndex(section => section.end > number)
+        const index = Number.isFinite(number)
+            ? Math.max(0, this.#sections.findIndex(section => section.end > number))
+            : 0
         return [index, `filepos${filepos}`]
     }
     getTOCFragment(doc, id) {
@@ -1094,7 +1102,7 @@ class KF8 {
         const newData = await event.detail.data
         const newType = await event.detail.type
         const doc = newType === MIME.SVG ? this.parser.parseFromString(newData, newType) : null
-        return [new Blob([newData], { newType }),
+        return [new Blob([newData], { type: newType }),
             // SVG wrappers need to be inlined
             // as browsers don't allow external resources when loading SVG as an image
             doc?.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'image')?.length

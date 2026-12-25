@@ -1,7 +1,12 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
+  ChevronLeft,
+  ChevronRight,
+  FlipHorizontal2,
+  Keyboard,
   List,
   PenTool,
   Search,
@@ -16,36 +21,45 @@ interface ReaderTopBarProps {
   title: string;
   isBookmarked: boolean;
   drawMode: boolean;
+  peekActive?: boolean;
+  showShortcutsButton?: boolean;
   onBack: () => void;
   onToggleLeftPanel: () => void;
   onToggleSearch: () => void;
   onToggleBookmark: () => void;
   onToggleDrawMode: () => void;
+  onTogglePeek?: () => void;
+  onOpenShortcuts?: () => void;
   onToggleAppearance: () => void;
 }
 
 /**
- * Barra superior no fluxo flex do leitor (nunca sobrepõe a página).
+ * Barra superior no fluxo flex do leitor (nunca sobrepõe a página),
+ * com compensação nativa de área segura no Android (--safe-top/left/right).
  */
 export function ReaderTopBar({
   visible,
   title,
   isBookmarked,
   drawMode,
+  peekActive = false,
+  showShortcutsButton = false,
   onBack,
   onToggleLeftPanel,
   onToggleSearch,
   onToggleBookmark,
   onToggleDrawMode,
+  onTogglePeek,
+  onOpenShortcuts,
   onToggleAppearance,
 }: ReaderTopBarProps) {
   return (
     <header
       aria-hidden={!visible}
-      className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden bg-bg-elevated px-3 transition-[height,opacity] duration-200 ease-out ${
+      className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden bg-bg-elevated transition-[max-height,opacity,padding] duration-200 ease-out ${
         visible
-          ? 'h-14 border-b border-border opacity-100'
-          : 'pointer-events-none h-0 border-b-0 opacity-0'
+          ? 'max-h-[calc(72px+var(--safe-top))] border-b border-border pb-1 pl-[calc(8px+var(--safe-left))] pr-[calc(8px+var(--safe-right))] pt-[calc(4px+var(--safe-top))] opacity-100'
+          : 'pointer-events-none max-h-0 border-b-0 p-0 opacity-0'
       }`}
     >
       <div className="flex min-w-0 items-center gap-1">
@@ -63,6 +77,7 @@ export function ReaderTopBar({
           tabIndex={visible ? 0 : -1}
           onClick={onToggleLeftPanel}
           aria-label="Abrir sumário e marcadores"
+          title="Sumário (T)"
           className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
         >
           <List className="h-5 w-5" aria-hidden="true" />
@@ -70,22 +85,39 @@ export function ReaderTopBar({
         <h1 className="truncate text-sm font-semibold text-text">{title}</h1>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           tabIndex={visible ? 0 : -1}
           onClick={onToggleSearch}
           aria-label="Buscar no livro"
+          title="Buscar (Ctrl+F)"
           className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
         >
           <Search className="h-5 w-5" aria-hidden="true" />
         </button>
+        {onTogglePeek && (
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onTogglePeek}
+            aria-label={peekActive ? 'Encerrar modo folhear' : 'Folhear sem alterar progresso'}
+            aria-pressed={peekActive}
+            title="Page Flip (folhear sem salvar progresso)"
+            className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] ${
+              peekActive ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+            }`}
+          >
+            <FlipHorizontal2 className="h-5 w-5" aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           tabIndex={visible ? 0 : -1}
           onClick={onToggleBookmark}
           aria-label={isBookmarked ? 'Remover marcador' : 'Adicionar marcador'}
           aria-pressed={isBookmarked}
+          title="Marcador (B)"
           className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
         >
           {isBookmarked ? (
@@ -107,6 +139,18 @@ export function ReaderTopBar({
         >
           <PenTool className="h-5 w-5" aria-hidden="true" />
         </button>
+        {showShortcutsButton && onOpenShortcuts && (
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onOpenShortcuts}
+            aria-label="Atalhos de teclado"
+            title="Atalhos (?)"
+            className="touch-target hidden items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle md:inline-flex"
+          >
+            <Keyboard className="h-5 w-5" aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           tabIndex={visible ? 0 : -1}
@@ -126,23 +170,54 @@ interface ReaderBottomBarProps {
   title: string;
   location: ReaderLocation | null;
   rtl?: boolean;
+  hasChapters?: boolean;
+  onPrevChapter?: () => void;
+  onNextChapter?: () => void;
+  onOpenGoToPage?: () => void;
+  getPageThumbnail?: (pageNumber: number) => Promise<string | null>;
   onSeekPage?: (page: number) => void;
   onSeekFraction: (fraction: number) => void;
 }
 
 /**
  * Rodapé no fluxo flex do leitor:
- * - Quando os controles estão ocultos: barra ultrafina segmentada.
- * - Quando visíveis: slider completo + capítulo + "Página X de Y · Z%".
+ * - Quando os controles estão ocultos: barra ultrafina segmentada (com prévia de miniatura).
+ * - Quando visíveis: slider + botões de capítulo anterior/próximo + progresso por capítulo + "Página X de Y · Z%" clicável.
  */
 export function ReaderBottomBar({
   visible,
   title,
   location,
   rtl = false,
+  hasChapters = false,
+  onPrevChapter,
+  onNextChapter,
+  onOpenGoToPage,
+  getPageThumbnail,
   onSeekPage,
   onSeekFraction,
 }: ReaderBottomBarProps) {
+  const [scrubbing, setScrubbing] = useState(false);
+  const [previewThumb, setPreviewThumb] = useState<{ page: number; src: string | null } | null>(null);
+  const scrubTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrubTimerRef.current !== null) window.clearTimeout(scrubTimerRef.current);
+    };
+  }, []);
+
+  const requestScrubPreview = (page: number) => {
+    if (!getPageThumbnail) return;
+    setPreviewThumb((prev) => (prev?.page === page ? prev : { page, src: null }));
+    if (scrubTimerRef.current !== null) window.clearTimeout(scrubTimerRef.current);
+    scrubTimerRef.current = window.setTimeout(() => {
+      void getPageThumbnail(page).then((src) => {
+        if (src) setPreviewThumb({ page, src });
+      });
+    }, 90);
+  };
+
   if (!visible) {
     return (
       <ReaderSegmentedProgressBar
@@ -150,6 +225,7 @@ export function ReaderBottomBar({
         rtl={rtl}
         onSeekPage={onSeekPage}
         onSeekFraction={onSeekFraction}
+        getPageThumbnail={getPageThumbnail}
       />
     );
   }
@@ -157,47 +233,117 @@ export function ReaderBottomBar({
   const totalPages = location?.totalPages && location.totalPages > 0 ? location.totalPages : null;
   const currentPage = location?.currentPage && location.currentPage > 0 ? location.currentPage : 1;
   const label = formatPageProgressLabel(location);
+  const chapterPct =
+    typeof location?.chapterProgress === 'number' && Number.isFinite(location.chapterProgress)
+      ? Math.max(0, Math.min(100, Math.round(location.chapterProgress)))
+      : null;
 
   return (
-    <footer className="shrink-0 border-t border-border bg-bg-elevated px-4 py-2.5 pb-[calc(10px+env(safe-area-inset-bottom))]">
+    <footer className="relative shrink-0 border-t border-border bg-bg-elevated pb-[calc(10px+var(--safe-bottom))] pl-[calc(16px+var(--safe-left))] pr-[calc(16px+var(--safe-right))] pt-2.5">
+      {scrubbing && previewThumb && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-28 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-bg p-1.5 shadow-xl"
+        >
+          {previewThumb.src && (
+            <img
+              src={previewThumb.src}
+              alt=""
+              className="h-20 w-auto rounded-[3px] bg-white object-contain"
+            />
+          )}
+          <span className="whitespace-nowrap text-[11px] font-medium text-text">
+            Página {previewThumb.page}
+            {totalPages ? ` de ${totalPages}` : ''}
+          </span>
+        </div>
+      )}
+
       <div className="mx-auto flex max-w-3xl flex-col gap-1.5">
-        {totalPages ? (
-          <input
-            type="range"
-            min={1}
-            max={totalPages}
-            step={1}
-            value={Math.min(totalPages, currentPage)}
-            aria-label="Progresso de leitura"
-            aria-valuetext={label}
-            dir={rtl ? 'rtl' : 'ltr'}
-            onChange={(e) => {
-              const page = Number(e.target.value);
-              if (onSeekPage) onSeekPage(page);
-              else onSeekFraction(page / totalPages);
-            }}
-            className="w-full accent-[var(--accent-solid)]"
-          />
-        ) : (
-          <input
-            type="range"
-            min={0}
-            max={1000}
-            value={Math.round((location?.percentage ?? 0) * 10)}
-            aria-label="Progresso de leitura"
-            aria-valuetext={label}
-            dir={rtl ? 'rtl' : 'ltr'}
-            onChange={(e) => {
-              const frac = Number(e.target.value) / 1000;
-              if (totalPages && onSeekPage) onSeekPage(pageFromFraction(frac, totalPages));
-              else onSeekFraction(frac);
-            }}
-            className="w-full accent-[var(--accent-solid)]"
-          />
-        )}
+        <div className="flex items-center gap-2">
+          {hasChapters && onPrevChapter && (
+            <button
+              type="button"
+              onClick={onPrevChapter}
+              aria-label="Capítulo anterior"
+              title="Capítulo anterior"
+              className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:bg-bg-subtle hover:text-text"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+
+          {totalPages ? (
+            <input
+              type="range"
+              min={1}
+              max={totalPages}
+              step={1}
+              value={Math.min(totalPages, currentPage)}
+              aria-label="Progresso de leitura"
+              aria-valuetext={label}
+              dir={rtl ? 'rtl' : 'ltr'}
+              onPointerDown={() => setScrubbing(true)}
+              onPointerUp={() => setScrubbing(false)}
+              onPointerCancel={() => setScrubbing(false)}
+              onChange={(e) => {
+                const page = Number(e.target.value);
+                requestScrubPreview(page);
+                if (onSeekPage) onSeekPage(page);
+                else onSeekFraction(page / totalPages);
+              }}
+              className="w-full accent-[var(--accent-solid)]"
+            />
+          ) : (
+            <input
+              type="range"
+              min={0}
+              max={1000}
+              value={Math.round((location?.percentage ?? 0) * 10)}
+              aria-label="Progresso de leitura"
+              aria-valuetext={label}
+              dir={rtl ? 'rtl' : 'ltr'}
+              onChange={(e) => {
+                const frac = Number(e.target.value) / 1000;
+                if (totalPages && onSeekPage) onSeekPage(pageFromFraction(frac, totalPages));
+                else onSeekFraction(frac);
+              }}
+              className="w-full accent-[var(--accent-solid)]"
+            />
+          )}
+
+          {hasChapters && onNextChapter && (
+            <button
+              type="button"
+              onClick={onNextChapter}
+              aria-label="Próximo capítulo"
+              title="Próximo capítulo"
+              className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:bg-bg-subtle hover:text-text"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
         <div className="flex items-center justify-between gap-2 text-xs text-text-muted">
-          <span className="truncate">{location?.chapterTitle ?? title}</span>
-          <span className="shrink-0 font-medium">{label}</span>
+          <span className="truncate">
+            {location?.chapterTitle ?? title}
+            {chapterPct !== null && location?.chapterTitle ? (
+              <span className="ml-1.5 text-[11px] opacity-80">({chapterPct}% do cap.)</span>
+            ) : null}
+          </span>
+          {onOpenGoToPage ? (
+            <button
+              type="button"
+              onClick={onOpenGoToPage}
+              title="Ir para página (G)"
+              className="shrink-0 rounded-[var(--radius-sm)] px-2 py-1 font-medium text-text hover:bg-bg-subtle"
+            >
+              {label}
+            </button>
+          ) : (
+            <span className="shrink-0 font-medium">{label}</span>
+          )}
         </div>
       </div>
     </footer>

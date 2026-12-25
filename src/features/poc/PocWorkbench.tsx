@@ -7,8 +7,9 @@ import { EpubSecurityPoc } from './EpubSecurityPoc';
 import { AnchorAndTurnPoc } from './AnchorAndTurnPoc';
 import { PdfStreamPoc } from './PdfStreamPoc';
 import { ComicStreamPoc } from './ComicStreamPoc';
+import { CurvedPageTurnPrototype } from './CurvedPageTurnPrototype';
 
-type PocTab = 'folders' | 'epub' | 'anchor' | 'media';
+type PocTab = 'folders' | 'epub' | 'anchor' | 'pageturn' | 'media';
 
 export function PocWorkbench() {
   const dict = getDictionary('pt-BR');
@@ -19,6 +20,7 @@ export function PocWorkbench() {
     { id: 'folders', label: dict.tabs.folders, icon: FolderOpen },
     { id: 'epub', label: dict.tabs.epub, icon: ShieldCheck },
     { id: 'anchor', label: dict.tabs.anchor, icon: Sparkles },
+    { id: 'pageturn', label: 'Folha Curva', icon: Sparkles },
     { id: 'media', label: dict.tabs.media, icon: Layers },
   ];
 
@@ -61,6 +63,7 @@ export function PocWorkbench() {
       {activeTab === 'folders' && <FoldersPoc />}
       {activeTab === 'epub' && <EpubSecurityPoc />}
       {activeTab === 'anchor' && <AnchorAndTurnPoc />}
+      {activeTab === 'pageturn' && <CurvedPageTurnPrototype />}
       {activeTab === 'media' && (
         <div className="space-y-6">
           <PdfStreamPoc />

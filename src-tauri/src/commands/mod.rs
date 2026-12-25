@@ -1,6 +1,7 @@
 pub mod annotations;
 pub mod backup;
 pub mod collections;
+pub mod dictionary;
 pub mod import;
 pub mod library;
 pub mod poc;

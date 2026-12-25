@@ -20,10 +20,13 @@ pub struct ReaderPreferences {
     pub page_turn_animation: bool,
     pub font_family: String,
     pub font_size_px: u32,
+    pub font_weight: u32,
     pub line_height: f64,
     pub margin_size: String,
     pub text_align: String,
     pub default_manga_rtl: bool,
+    pub brightness: f64,
+    pub light_temperature: i32,
 }
 
 impl Default for ReaderPreferences {
@@ -33,10 +36,13 @@ impl Default for ReaderPreferences {
             page_turn_animation: true,
             font_family: "literata".to_string(),
             font_size_px: 18,
+            font_weight: 400,
             line_height: 1.65,
             margin_size: "medium".to_string(),
             text_align: "left".to_string(),
             default_manga_rtl: true,
+            brightness: 1.0,
+            light_temperature: 0,
         }
     }
 }
@@ -166,6 +172,9 @@ mod tests {
         assert_eq!(parsed.reader_prefs.flow_mode, "paginated");
         assert_eq!(parsed.reader_prefs.font_size_px, 18);
         assert!(parsed.reader_prefs.page_turn_animation);
+        assert_eq!(parsed.reader_prefs.font_weight, 400);
+        assert!((parsed.reader_prefs.brightness - 1.0).abs() < f64::EPSILON);
+        assert_eq!(parsed.reader_prefs.light_temperature, 0);
         assert!(parsed.saved_appearances.is_empty());
         assert!(parsed.active_appearance_id.is_none());
     }

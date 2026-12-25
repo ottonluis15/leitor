@@ -1,6 +1,6 @@
 [package]
 name = "leitor"
-version = "0.2.0"
+version = "0.3.0"
 description = "Aplicativo offline de leitura de livros, HQs e mangás"
 authors = ["Leitor"]
 edition = "2021"
@@ -36,6 +36,8 @@ quick-xml = "0.43.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 chardetng = "1.0.0"
 encoding_rs = "0.8.44"
+ureq = { version = "2.12.1", default-features = false, features = ["tls", "gzip"] }
+flate2 = "1.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-android-fs = "31.0.1"

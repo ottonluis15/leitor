@@ -2,6 +2,7 @@ pub mod backup;
 pub mod cache;
 pub mod commands;
 pub mod db;
+pub mod dictionary;
 pub mod export;
 pub mod formats;
 pub mod fs_platform;
@@ -127,6 +128,14 @@ pub fn run() {
             commands::backup::restore_backup_zip,
             commands::backup::pick_and_export_backup_zip,
             commands::backup::pick_and_restore_backup_zip,
+            // Dicionários offline (WikDict) e histórico
+            commands::dictionary::list_dictionary_pairs,
+            commands::dictionary::download_dictionary,
+            commands::dictionary::remove_dictionary_pair,
+            commands::dictionary::lookup_dictionary_word,
+            commands::dictionary::list_dictionary_history,
+            commands::dictionary::delete_dictionary_history_item,
+            commands::dictionary::clear_dictionary_history,
             // PoCs / Diagnóstico (Fase 0)
             commands::poc::poc_get_diagnostics,
             commands::poc::poc_register_folder,

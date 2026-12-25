@@ -18,7 +18,7 @@ export function TopBar({ compact = false }: TopBarProps) {
   };
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border bg-bg/95 px-4 backdrop-blur">
+    <header className="sticky top-0 z-20 flex min-h-[calc(64px+var(--safe-top))] shrink-0 items-center justify-between gap-3 border-b border-border bg-bg/95 pb-2 pl-[calc(16px+var(--safe-left))] pr-[calc(16px+var(--safe-right))] pt-[calc(8px+var(--safe-top))] backdrop-blur">
       {!compact && <div className="hidden w-24 shrink-0 lg:block" aria-hidden="true" />}
 
       <div className="relative mx-auto w-full max-w-xl">

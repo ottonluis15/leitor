@@ -21,8 +21,8 @@ const MAX_DB_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_COVER_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_BOOK_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GB por obra
 
-pub const BACKUP_WARNING_WITHOUT_BOOKS: &str = "Este backup contém o banco SQLite (biblioteca, progresso, favoritos, notas, resenhas, grifos, desenhos, coleções e aparências) e as capas em cache. Os arquivos originais das obras NÃO são incluídos — ao restaurar em outro dispositivo, importe/reescaneie a pasta das obras para religá-las automaticamente pelo hash BLAKE3.";
-pub const BACKUP_WARNING_WITH_BOOKS: &str = "Este backup completo inclui o banco SQLite, capas em cache, configurações/aparências e uma cópia dos arquivos das obras disponíveis.";
+pub const BACKUP_WARNING_WITHOUT_BOOKS: &str = "Este backup contém o banco SQLite (biblioteca, progresso, favoritos, notas, resenhas, grifos, desenhos, coleções, aparências e histórico do dicionário) e as capas em cache. Os arquivos originais das obras NÃO são incluídos — ao restaurar em outro dispositivo, importe/reescaneie a pasta das obras para religá-las automaticamente pelo hash BLAKE3.";
+pub const BACKUP_WARNING_WITH_BOOKS: &str = "Este backup completo inclui o banco SQLite (incluindo histórico do dicionário), capas em cache, configurações/aparências e uma cópia dos arquivos das obras disponíveis.";
 
 #[derive(Debug, Error)]
 pub enum BackupError {
@@ -548,6 +548,16 @@ mod tests {
             ..Default::default()
         };
         src_db.save_app_settings(&custom_settings).expect("settings");
+        src_db
+            .add_dictionary_history(&crate::db::dictionary::AddDictionaryHistoryInput {
+                word: "went".to_string(),
+                lemma: Some("go".to_string()),
+                pair: "en-pt".to_string(),
+                book_id: Some(book.id.clone()),
+                book_title: Some("Vidas Secas".to_string()),
+                definition_preview: Some("ir".to_string()),
+            })
+            .expect("add dict history");
 
         let exported =
             export_backup_zip(None, &src_db, &src_covers, &zip_path, false).expect("export");
@@ -591,6 +601,12 @@ mod tests {
         assert_eq!(details.book.source_uri, local_copy.to_string_lossy());
         assert!((details.book.progress_pct - 63.0).abs() < 0.01);
         assert!(dst_covers.get(&cover_hash, CoverSize::Thumb).unwrap().is_some());
+        let restored_hist = dst_db
+            .list_dictionary_history(&Default::default())
+            .expect("dict history restored");
+        assert_eq!(restored_hist.len(), 1);
+        assert_eq!(restored_hist[0].word, "went");
+        assert_eq!(restored_hist[0].lemma.as_deref(), Some("go"));
     }
 
     #[test]
