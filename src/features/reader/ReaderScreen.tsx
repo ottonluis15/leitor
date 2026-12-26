@@ -3,9 +3,12 @@ import { detectBookPlatform } from '@/services/bookProtocol';
 import { detectBookDictionaryPair, extractLookupWord } from '@/services/dictionaryLanguage';
 import { tauriApi } from '@/services/tauriApi';
 import {
+  getAndroidSystemBrightness,
+  registerAndroidBackHandler,
   restoreAndroidScreenBrightness,
   setAndroidImmersiveMode,
   setAndroidScreenBrightness,
+  setAndroidSuppressSelectionMenu,
 } from '@/services/androidSystemUi';
 import { useViewportInfo } from '@/hooks/useBreakpoint';
 import { useAppStore } from '@/state/useAppStore';
@@ -32,7 +35,10 @@ import { ReaderSearchPanel } from './ReaderSearchPanel';
 import { GoToPageModal } from './GoToPageModal';
 import { ShortcutsModal } from './ShortcutsModal';
 import { DictionaryLookupCard } from './DictionaryLookupCard';
-import { computeComfortOverlays } from './visualComfort';
+import {
+  computeComfortOverlays,
+  resolveAndroidTargetBrightness,
+} from './visualComfort';
 import { toggleAppFullscreen } from './readerShortcuts';
 import { ReflowEngine } from './engines/ReflowEngine';
 import { PdfEngine } from './engines/PdfEngine';
@@ -53,7 +59,7 @@ export function ReaderScreen() {
     activeBookId,
     readerInitialLocator,
     updateReaderPrefs,
-    openBookDetails,
+    readerOriginRoute,
     navigate,
     bumpLibrary,
     showToast,
@@ -109,19 +115,39 @@ export function ReaderScreen() {
 
   const isAndroid = detectBookPlatform() === 'android';
 
-  // Sincroniza brilho nativo no Android e restaura ao sair do leitor.
+  // Sincroniza brilho nativo no Android (parte do sistema, nunca clareia ao reduzir e restaura ao sair).
   useEffect(() => {
     if (!isAndroid) return;
-    const b = settings.readerPrefs.brightness ?? 1;
-    if (b < 0.995) {
-      setAndroidScreenBrightness(b);
-    } else {
+    const useSystem = settings.readerPrefs.useSystemBrightness ?? true;
+    if (useSystem) {
       restoreAndroidScreenBrightness();
+    } else {
+      const baseline = getAndroidSystemBrightness();
+      const target = resolveAndroidTargetBrightness(
+        settings.readerPrefs.brightness ?? baseline ?? 0.5,
+        false,
+        baseline,
+      );
+      if (target !== null) {
+        setAndroidScreenBrightness(target);
+      } else {
+        restoreAndroidScreenBrightness();
+      }
     }
     return () => {
       restoreAndroidScreenBrightness();
     };
-  }, [isAndroid, settings.readerPrefs.brightness]);
+  }, [isAndroid, settings.readerPrefs.brightness, settings.readerPrefs.useSystemBrightness]);
+
+  // Suprime apenas o menu flutuante nativo de seleção do Android enquanto o leitor está aberto,
+  // mantendo a seleção e as alças ativas para exibir a barra de marca-texto do app.
+  useEffect(() => {
+    if (!isAndroid) return;
+    setAndroidSuppressSelectionMenu(true);
+    return () => {
+      setAndroidSuppressSelectionMenu(false);
+    };
+  }, [isAndroid]);
 
   // Modo imersivo automático no Android em paisagem touch (ou quando HUD está oculta).
   useEffect(() => {
@@ -239,14 +265,66 @@ export function ReaderScreen() {
 
   const handleBack = useCallback(() => {
     restoreAndroidScreenBrightness();
+    setAndroidSuppressSelectionMenu(false);
     const elapsedSec = Math.max(0, Math.round((Date.now() - sessionStartRef.current) / 1000));
     const anchor = peekAnchorRef.current;
     // Se sair enquanto folheava, salva o tempo na posição original sem corromper o progresso.
     flushProgress(anchor ?? latestLocationRef.current, elapsedSec, true);
     bumpLibrary();
-    if (activeBookId) openBookDetails(activeBookId);
-    else navigate('library');
-  }, [activeBookId, bumpLibrary, flushProgress, navigate, openBookDetails]);
+    navigate(readerOriginRoute === 'home' ? 'home' : 'library');
+  }, [bumpLibrary, flushProgress, navigate, readerOriginRoute]);
+
+  // Botão/gesto Voltar do Android: fecha painel/menu aberto primeiro; se nada aberto, salva e volta à origem.
+  useEffect(() => {
+    return registerAndroidBackHandler(() => {
+      if (shortcutsOpen) {
+        setShortcutsOpen(false);
+        return true;
+      }
+      if (goToPageOpen) {
+        setGoToPageOpen(false);
+        return true;
+      }
+      if (lookupWord) {
+        setLookupWord(null);
+        return true;
+      }
+      if (selection) {
+        commentEditingRef.current = false;
+        setSelection(null);
+        return true;
+      }
+      if (leftOpen) {
+        setLeftOpen(false);
+        return true;
+      }
+      if (appearanceOpen) {
+        setAppearanceOpen(false);
+        setFocusedAnnotationId(null);
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        return true;
+      }
+      if (drawMode) {
+        setDrawMode(false);
+        return true;
+      }
+      handleBack();
+      return true;
+    });
+  }, [
+    shortcutsOpen,
+    goToPageOpen,
+    lookupWord,
+    selection,
+    leftOpen,
+    appearanceOpen,
+    searchOpen,
+    drawMode,
+    handleBack,
+  ]);
 
   const isRtlComic = book?.layoutType === 'comic' && Boolean(perBookPrefs.rtl);
 
@@ -746,6 +824,7 @@ export function ReaderScreen() {
     perBookPrefs.dictionaryPair ?? detectBookDictionaryPair(book.language);
   const comfort = computeComfortOverlays({
     brightness: settings.readerPrefs.brightness ?? 1,
+    useSystemBrightness: settings.readerPrefs.useSystemBrightness ?? true,
     lightTemperature: settings.readerPrefs.lightTemperature ?? 0,
     isAndroid,
     isOled: settings.themeId === 'oled',
@@ -774,7 +853,7 @@ export function ReaderScreen() {
 
   return (
     <div
-      className="flex h-full w-full flex-col overflow-hidden bg-[#18191B] text-text"
+      className="flex h-full w-full flex-col overflow-hidden bg-bg text-text"
       onMouseMove={(e) => {
         if (e.clientY <= 36) {
           setHudVisible(true);
@@ -815,6 +894,8 @@ export function ReaderScreen() {
               doublePage={Boolean(perBookPrefs.doublePage) && (viewport.isLandscape || viewport.isDesktop)}
               initialLocator={readerInitialLocator}
               initialPercentage={initialPct}
+              tempOverlayColor={comfort.tempOverlayColor}
+              isOledTheme={settings.themeId === 'oled'}
               annotations={annotations}
               onLocationChange={setLocation}
               onTocLoaded={setToc}
@@ -839,6 +920,8 @@ export function ReaderScreen() {
               isTouchLandscape={viewport.isTouchLandscape}
               initialLocator={readerInitialLocator}
               disableTapZones={drawMode}
+              tempOverlayColor={comfort.tempOverlayColor}
+              isOledTheme={settings.themeId === 'oled'}
               onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
               onLocationChange={setLocation}
               onTocLoaded={setToc}
@@ -861,6 +944,8 @@ export function ReaderScreen() {
               zoom={perBookPrefs.zoom ?? 1}
               initialLocator={readerInitialLocator}
               disableTapZones={drawMode}
+              tempOverlayColor={comfort.tempOverlayColor}
+              isOledTheme={settings.themeId === 'oled'}
               onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
               onLocationChange={setLocation}
               onThumbnailsLoaded={setThumbnails}
@@ -900,17 +985,7 @@ export function ReaderScreen() {
             </div>
           )}
 
-          {/* Overlays não-destrutivos de temperatura de luz e brilho (desktop) */}
-          {comfort.tempOverlayColor && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-20"
-              style={{
-                backgroundColor: comfort.tempOverlayColor,
-                mixBlendMode: settings.themeId === 'oled' ? 'multiply' : 'normal',
-              }}
-            />
-          )}
+          {/* Overlay não-destrutivo de brilho (somente desktop; temperatura agora é aplicada sobre a página) */}
           {comfort.dimOpacity > 0.005 && (
             <div
               aria-hidden="true"

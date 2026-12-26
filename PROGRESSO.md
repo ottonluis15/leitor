@@ -150,3 +150,24 @@
 - Versão atualizada para `0.3.0` em `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `SettingsScreen.tsx` e User-Agent dinâmico em `src-tauri/src/dictionary/mod.rs`.
 - `CHANGELOG.md` atualizado com a seção `[0.3.0] - 2026-12-24`.
 - `.github/workflows/release.yml` atualizado para disparar automaticamente também no `push` para `main` (além de tags `v*` e `workflow_dispatch`), com `concurrency` e preenchimento automático das notas da release a partir do `CHANGELOG.md`.
+
+## Release v0.4.0 (2026-12-26)
+- **Itens 1 e 10 (fundo temático e temperatura só na página):** `ReaderScreen.tsx`, `PdfEngine.tsx`, `ComicEngine.tsx`, `CurvedPageTurn.tsx` e `ReaderSegmentedProgressBar.tsx` passaram a usar tokens de tema (`bg-bg`, `bg-bg-elevated`, `bg-border`, `var(--accent)`), e `tempOverlayColor` foi movido para dentro de cada página (acompanhando zoom, rolagem e animação sem tingir fundo ou controles).
+- **Item 2 (pinça via GPU no Android):** `useViewportZoomPan.ts` aplica `transform: translate3d(...) scale(...)` via `requestAnimationFrame` durante a pinça (zero `setState` por frame), renderiza alta resolução só ao soltar e agrupa o pan em `rAF`.
+- **Item 3 (Largura/Altura/Original na rolagem vertical):** `computePdfContinuousWidth` em `readerProgress.ts` + ajuste de `PdfEngine.tsx` e `ComicEngine.tsx` preservando a página ao alternar `fitMode`.
+- **Item 4 (busca com lupa na aba Páginas):** `ReaderLeftPanel.tsx` localiza, rola suavemente (`scrollIntoView`) e destaca a miniatura (`ring-2 ring-accent`) sem abrir a página.
+- **Item 5 (desenho em MOBI sem vazar na virada):** `ReflowEngine.tsx` oculta `PageInkOverlay` ao iniciar transição/arraste (`beginPageTransition`) e vincula a instância à chave do locator (`key={currentLocatorKey}`).
+- **Item 6 (botão/gesto Voltar no Android):** `OnBackPressedCallback` em `MainActivity.kt` + pilha `registerAndroidBackHandler` em `androidSystemUi.ts` + `readerOriginRoute` em `useAppStore.tsx` (fecha painéis/menus primeiro; depois salva progresso e volta para `Início` ou `Biblioteca`).
+- **Item 7 (brilho relativo ao sistema no Android):** `useSystemBrightness` (padrão `true`) em `settings.rs` e `domain.ts`, `getCurrentSystemBrightness()` em `MainActivity.kt`, `clampBrightnessFromSystem` / `resolveAndroidTargetBrightness` em `visualComfort.ts` e UI em `ReaderAppearancePanel.tsx`.
+- **Item 8 (barra de seleção no Android em EPUB/MOBI/PDF):** `onActionModeStarted` em `MainActivity.kt` limpando itens do menu flutuante nativo preservando alças + `selectionchange` (debounce 140 ms) e `contextmenu` prevenido nos iframes de `ReflowEngine.tsx` e na `OfficialPdfTextLayer` de `PdfEngine.tsx`.
+- **Item 9 (zonas de toque em MOBI na paisagem):** captura de `touchStartRatio` no `touchstart`, supressão de `click` até 420 ms após `relocate` e reaplicação de estilos em `orientationchange`.
+- **Versão e documentação:** `package.json`, `package-lock.json` (`+2/-2`), `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json` (`versionCode: 4000`), `SettingsScreen.tsx`, `README.md`, `CHANGELOG.md` e `PROGRESSO.md`.
+- **Verificação:**
+  - `npm.cmd run typecheck` (`tsc --noEmit`): **exit 0**
+  - `npm.cmd run lint` (`eslint .`): **exit 0** (0 erros, 5 avisos pré-existentes)
+  - `npm.cmd run test` (`vitest run`): **exit 0** (23/23 arquivos, **59/59 testes**; `viewportZoomPan.test.ts` reexecutado 4/4 após correção de lint)
+  - `npm.cmd run build`: **exit 0** (6,98 s)
+  - `cargo test --lib`: **exit 0** (**57/57 testes**)
+  - `cargo clippy --all-targets -- -D warnings`: **exit 0** (0 avisos)
+  - `cargo build`: **exit 0**
+- **Não testado localmente (exige APK / dispositivo Android físico):** `OnBackPressedCallback`, `ActionMode` (`onActionModeStarted`), leitura/restauração real de `SCREEN_BRIGHTNESS`, fluidez da pinça GPU em hardware e rotação paisagem real com MOBI.

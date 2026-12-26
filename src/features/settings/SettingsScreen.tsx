@@ -574,7 +574,7 @@ export function SettingsScreen() {
       <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
         <h2 className="text-base font-semibold">Sobre e Diagnóstico</h2>
         <p className="text-sm text-text-muted">
-          Leitor v0.3.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
+          Leitor v0.4.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
           são alterados). Licenças permissivas (zero AGPL). Distribuição via GitHub Releases.
         </p>
         <div className="flex flex-wrap gap-2 pt-2">

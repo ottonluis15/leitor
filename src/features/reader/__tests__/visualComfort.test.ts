@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampBrightnessFromSystem,
   computeComfortOverlays,
   fontWeightLabel,
+  resolveAndroidTargetBrightness,
   temperatureLabel,
 } from '../visualComfort';
 
@@ -17,15 +19,32 @@ describe('visualComfort (Itens 18, 19 e 20)', () => {
     expect(res.tempOverlayColor).toBeNull();
   });
 
-  it('aplica escurecimento no desktop quando brilho < 100%', () => {
+  it('aplica escurecimento no desktop quando brilho < 100% e desliga usando brilho do sistema', () => {
     const res = computeComfortOverlays({
       brightness: 0.5,
+      useSystemBrightness: false,
       lightTemperature: 0,
       isAndroid: false,
       isOled: false,
     });
     expect(res.dimOpacity).toBeGreaterThan(0.3);
     expect(res.dimOpacity).toBeLessThanOrEqual(0.76);
+
+    const sys = computeComfortOverlays({
+      brightness: 0.5,
+      useSystemBrightness: true,
+      lightTemperature: 0,
+      isAndroid: false,
+      isOled: false,
+    });
+    expect(sys.dimOpacity).toBe(0);
+  });
+
+  it('resolve brilho relativo ao sistema no Android sem clarear ao reduzir', () => {
+    expect(resolveAndroidTargetBrightness(0.5, true, 0.4)).toBeNull();
+    expect(resolveAndroidTargetBrightness(0.35, false, 0.4)).toBeCloseTo(0.35, 3);
+    expect(clampBrightnessFromSystem(0.95, 0.4)).toBeCloseTo(0.4, 3);
+    expect(clampBrightnessFromSystem(0.25, 0.4)).toBeCloseTo(0.25, 3);
   });
 
   it('gera filtro âmbar para luz quente e azulado suave para fria com limite seguro em OLED', () => {

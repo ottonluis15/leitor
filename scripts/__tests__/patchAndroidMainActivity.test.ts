@@ -29,6 +29,11 @@ describe('patch-android-mainactivity.mjs (Item 5)', () => {
       expect(patched).toContain('__LeitorAndroidBridge');
       expect(patched).toContain('fun setImmersiveMode');
       expect(patched).toContain('fun setScreenBrightness');
+      expect(patched).toContain('fun getCurrentSystemBrightness');
+      expect(patched).toContain('fun setSuppressSystemSelectionMenu');
+      expect(patched).toContain('OnBackPressedCallback');
+      expect(patched).toContain('window.__LEITOR_HANDLE_BACK__');
+      expect(patched).toContain('override fun onActionModeStarted');
       expect(patched).toContain('override fun onPause()');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

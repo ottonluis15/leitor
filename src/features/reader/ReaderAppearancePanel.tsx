@@ -4,11 +4,16 @@ import { DrawingPreview } from '@/components/annotations/DrawingPreview';
 import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { getAndroidSystemBrightness } from '@/services/androidSystemUi';
 import { detectBookPlatform } from '@/services/bookProtocol';
 import { useAppStore } from '@/state/useAppStore';
 import { HIGHLIGHT_COLORS, getHighlightColor } from '@/styles/highlightColors';
 import type { ThemeId } from '@/styles/themes';
-import { fontWeightLabel, temperatureLabel } from './visualComfort';
+import {
+  clampBrightnessFromSystem,
+  fontWeightLabel,
+  temperatureLabel,
+} from './visualComfort';
 import type {
   AnnotationItem,
   ComicFitMode,
@@ -646,32 +651,75 @@ export function ReaderAppearancePanel({
           Conforto visual
         </p>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-xs text-text-muted">
-            <span>Brilho ({Math.round((prefs.brightness ?? 1) * 100)}%)</span>
-            <button
-              type="button"
-              onClick={() => void updateReaderPrefs({ brightness: 1 })}
-              className="rounded-[4px] px-1.5 py-0.5 text-[11px] hover:bg-bg-subtle hover:text-text"
-            >
-              100%
-            </button>
-          </div>
-          <input
-            type="range"
-            min={0.15}
-            max={1}
-            step={0.05}
-            value={prefs.brightness ?? 1}
-            aria-label="Brilho da leitura"
-            onChange={(e) => void updateReaderPrefs({ brightness: Number(e.target.value) })}
-            className="w-full accent-[var(--accent-solid)]"
-          />
-          <p className="text-[11px] text-text-muted">
-            {detectBookPlatform() === 'android'
-              ? 'Ajusta o brilho da janela no Android e restaura automaticamente ao sair.'
-              : 'Aplica escurecimento sobre a área de leitura sem alterar o arquivo.'}
-          </p>
+        <div className="space-y-2">
+          <label className="touch-target flex cursor-pointer items-center justify-between gap-2 text-xs">
+            <span>Usar brilho do sistema</span>
+            <input
+              type="checkbox"
+              checked={prefs.useSystemBrightness ?? true}
+              onChange={(e) => {
+                const useSys = e.target.checked;
+                if (useSys) {
+                  void updateReaderPrefs({ useSystemBrightness: true });
+                } else {
+                  const base =
+                    detectBookPlatform() === 'android'
+                      ? (getAndroidSystemBrightness() ?? prefs.brightness ?? 0.5)
+                      : (prefs.brightness ?? 1);
+                  void updateReaderPrefs({ useSystemBrightness: false, brightness: base });
+                }
+              }}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+          </label>
+
+          {(() => {
+            const isAndroid = detectBookPlatform() === 'android';
+            const useSys = prefs.useSystemBrightness ?? true;
+            const sysLevel = isAndroid ? (getAndroidSystemBrightness() ?? 0.5) : 1;
+            const sliderValue = useSys ? sysLevel : (prefs.brightness ?? sysLevel);
+            return (
+              <>
+                <div className="flex items-center justify-between text-xs text-text-muted">
+                  <span>
+                    Brilho ({useSys ? `Sistema · ${Math.round(sysLevel * 100)}%` : `${Math.round(sliderValue * 100)}%`})
+                  </span>
+                  {!useSys && (
+                    <button
+                      type="button"
+                      onClick={() => void updateReaderPrefs({ useSystemBrightness: true })}
+                      className="rounded-[4px] px-1.5 py-0.5 text-[11px] hover:bg-bg-subtle hover:text-text"
+                    >
+                      Sistema
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.02}
+                  value={sliderValue}
+                  aria-label="Brilho da leitura"
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const nextBrightness =
+                      useSys && isAndroid ? clampBrightnessFromSystem(raw, sysLevel) : raw;
+                    void updateReaderPrefs({
+                      useSystemBrightness: false,
+                      brightness: nextBrightness,
+                    });
+                  }}
+                  className="w-full accent-[var(--accent-solid)]"
+                />
+                <p className="text-[11px] text-text-muted">
+                  {isAndroid
+                    ? 'Parte do brilho atual do aparelho (nunca clareia ao reduzir) e restaura automaticamente ao sair do leitor.'
+                    : 'Aplica escurecimento sobre a área de leitura sem alterar o arquivo.'}
+                </p>
+              </>
+            );
+          })()}
         </div>
 
         <div className="space-y-1">

@@ -522,7 +522,7 @@ export function CurvedPageTurn({
       {/* Página base revelada sob a folha */}
       {isDragNext ? (
         <div className="relative h-full w-full">
-          {activeTurn?.underContent ?? <div className="h-full w-full bg-[#18191B]" />}
+          {activeTurn?.underContent ?? <div className="h-full w-full bg-bg" />}
         </div>
       ) : (
         <div className="relative h-full w-full">{children}</div>

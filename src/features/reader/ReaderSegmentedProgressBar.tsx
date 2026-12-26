@@ -144,7 +144,7 @@ export function ReaderSegmentedProgressBar({
           onSeekPage(Math.max(1, currentPage + (rtl ? 1 : -1)));
         }
       }}
-      className="group relative flex min-h-[16px] w-full shrink-0 cursor-pointer select-none items-end bg-[#18191B] pb-[calc(4px+var(--safe-bottom))] pl-[calc(6px+var(--safe-left))] pr-[calc(6px+var(--safe-right))] pt-1"
+      className="group relative flex min-h-[16px] w-full shrink-0 cursor-pointer select-none items-end bg-bg pb-[calc(4px+var(--safe-bottom))] pl-[calc(6px+var(--safe-left))] pr-[calc(6px+var(--safe-right))] pt-1"
     >
       {hoverInfo && (
         <div
@@ -179,7 +179,7 @@ export function ReaderSegmentedProgressBar({
             <span
               key={idx}
               className={`h-full flex-1 rounded-[1px] transition-colors duration-150 ${
-                isCurrent ? 'bg-[#E58352]' : filled ? 'bg-[var(--accent)]' : 'bg-white/20'
+                isCurrent ? 'bg-[var(--accent)]' : filled ? 'bg-[var(--accent)]/75' : 'bg-border'
               }`}
             />
           );

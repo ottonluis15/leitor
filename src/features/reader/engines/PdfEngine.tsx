@@ -22,6 +22,7 @@ import type { BookItem, ComicFitMode, NormalizedRect, ReaderFlowMode } from '@/t
 import {
   computeChapterProgressByPage,
   computePagePercentage,
+  computePdfContinuousWidth,
   computeTargetPageWidth,
   findCenteredPageNumber,
   formatPdfContinuousLocator,
@@ -62,6 +63,8 @@ interface PdfEngineProps {
   isTouchLandscape?: boolean;
   initialLocator: string | null;
   disableTapZones?: boolean;
+  tempOverlayColor?: string | null;
+  isOledTheme?: boolean;
   onZoomChange?: (zoom: number) => void;
   onLocationChange: (loc: ReaderLocation) => void;
   onTocLoaded: (toc: TocItem[]) => void;
@@ -197,12 +200,33 @@ const OfficialPdfTextLayer = memo(function OfficialPdfTextLayer({
     });
   };
 
+  useEffect(() => {
+    if (disabled) return;
+    let timer: number | null = null;
+    const onSelectionChange = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        emitSelection();
+      }, 140);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  });
+
   return (
     <div
       ref={layerRef}
       data-pdf-text=""
       onMouseUp={() => window.setTimeout(emitSelection, 20)}
       onTouchEnd={() => window.setTimeout(emitSelection, 60)}
+      onContextMenu={(e) => {
+        const sel = window.getSelection()?.toString() ?? '';
+        if (sel.trim().length > 0) e.preventDefault();
+      }}
       className={`textLayer z-15 ${disabled ? 'pointer-events-none' : 'pointer-events-auto'}`}
     />
   );
@@ -347,6 +371,8 @@ interface PdfContinuousPageProps {
   defaultAspectRatio: number;
   shouldRender: boolean;
   disableTapZones: boolean;
+  tempOverlayColor?: string | null;
+  isOledTheme?: boolean;
   onEmitSelection: (info: TextSelectionInfo) => void;
   registerNode: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
@@ -359,6 +385,8 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
   defaultAspectRatio,
   shouldRender,
   disableTapZones,
+  tempOverlayColor = null,
+  isOledTheme = false,
   onEmitSelection,
   registerNode,
 }: PdfContinuousPageProps) {
@@ -418,7 +446,7 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
         height: `${reservedHeight}px`,
         aspectRatio: `${ratio}`,
       }}
-      className="relative m-auto shrink-0 overflow-hidden bg-[#232528]"
+      className="relative m-auto shrink-0 overflow-hidden bg-bg-elevated"
     >
       <canvas
         ref={canvasRef}
@@ -426,6 +454,16 @@ const PdfContinuousPage = memo(function PdfContinuousPage({
           rendered ? 'opacity-100' : 'opacity-0'
         }`}
       />
+      {tempOverlayColor && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10"
+          style={{
+            backgroundColor: tempOverlayColor,
+            mixBlendMode: isOledTheme ? 'multiply' : 'normal',
+          }}
+        />
+      )}
       <PdfHighlightOverlay locatorKey={String(pageNumber)} />
       {shouldRender && textScale > 0 && (
         <OfficialPdfTextLayer
@@ -453,6 +491,8 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     isTouchLandscape = false,
     initialLocator,
     disableTapZones = false,
+    tempOverlayColor = null,
+    isOledTheme = false,
     onZoomChange,
     onLocationChange,
     onTocLoaded,
@@ -468,6 +508,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   const [currentPage, setCurrentPage] = useState(1);
   const [direction, setDirection] = useState<'next' | 'prev'>('next');
   const [defaultAspectRatio, setDefaultAspectRatio] = useState(0.707);
+  const [basePageWidthPt, setBasePageWidthPt] = useState(595);
   const [stageSize, setStageSize] = useState({ width: 960, height: 720 });
   const [primaryScale, setPrimaryScale] = useState(0);
   const [secondaryScale, setSecondaryScale] = useState(0);
@@ -482,7 +523,9 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrolledContentRef = useRef<HTMLDivElement | null>(null);
   const paginatedScrollRef = useRef<HTMLDivElement | null>(null);
+  const paginatedContentRef = useRef<HTMLDivElement | null>(null);
   const singleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const secondCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
@@ -504,9 +547,11 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   const onTextSelectedRef = useRef(onTextSelected);
 
   const activeScrollRef = flowMode === 'scrolled' ? scrollContainerRef : paginatedScrollRef;
+  const activeContentRef = flowMode === 'scrolled' ? scrolledContentRef : paginatedContentRef;
 
   const { shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
     containerRef: activeScrollRef,
+    contentRef: activeContentRef,
     zoom,
     minZoom: 0.5,
     maxZoom: 3,
@@ -722,6 +767,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
         if (cancelled) return;
         const firstVp = firstPage.getViewport({ scale: 1 });
         setDefaultAspectRatio(firstVp.height > 0 ? firstVp.width / firstVp.height : 0.707);
+        setBasePageWidthPt(firstVp.width > 0 ? firstVp.width : 595);
 
         setPdfDoc(doc);
         setNumPages(doc.numPages);
@@ -771,13 +817,17 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   }, [book.id]);
 
   const isMobileStage = stageSize.width < 640;
-  const targetContinuousWidth = useMemo(() => {
-    const base = computeTargetPageWidth(stageSize.width, isMobileStage, {
-      isTouchLandscape,
-      fitWidthFull: fitMode === 'width' && isTouchLandscape,
-    });
-    return Math.max(240, Math.round(base * zoom));
-  }, [stageSize.width, isMobileStage, isTouchLandscape, fitMode, zoom]);
+  const targetContinuousWidth = useMemo(
+    () =>
+      computePdfContinuousWidth(
+        fitMode,
+        stageSize,
+        basePageWidthPt,
+        defaultAspectRatio,
+        zoom,
+      ),
+    [fitMode, stageSize, basePageWidthPt, defaultAspectRatio, zoom],
+  );
 
   const computePaginatedScale = useCallback(
     (baseWidth: number, baseHeight: number): number => {
@@ -984,7 +1034,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     initialRatioRef.current = 0;
     const timer = window.setTimeout(() => scrollToContinuousPage(target, ratio), 60);
     return () => window.clearTimeout(timer);
-  }, [flowMode, pdfDoc, scrollToContinuousPage]);
+  }, [flowMode, fitMode, pdfDoc, scrollToContinuousPage]);
 
   const handleContinuousScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
@@ -1037,7 +1087,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     return (
       <div
         ref={stageRef}
-        className="flex h-full items-center justify-center bg-[#18191B] text-sm text-white/60"
+        className="flex h-full items-center justify-center bg-bg text-sm text-text-muted"
       >
         Carregando PDF via HTTP 206 Range...
       </div>
@@ -1048,7 +1098,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     return (
       <div
         ref={stageRef}
-        className="flex h-full flex-col items-center justify-center gap-3 bg-[#18191B] p-6 text-center"
+        className="flex h-full flex-col items-center justify-center gap-3 bg-bg p-6 text-center"
       >
         <AlertCircle className="h-7 w-7 text-danger" aria-hidden="true" />
         <p className="max-w-md text-sm text-danger">{error ?? 'Falha ao abrir PDF.'}</p>
@@ -1058,15 +1108,15 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
 
   if (flowMode === 'scrolled') {
     return (
-      <div ref={stageRef} className="h-full w-full bg-[#18191B]">
+      <div ref={stageRef} className="h-full w-full bg-bg">
         <div
           ref={scrollContainerRef}
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
           {...gestureHandlers}
-          className="h-full w-full overflow-auto bg-[#18191B]"
+          className="h-full w-full overflow-auto bg-bg"
         >
-          <div className="flex min-w-full flex-col items-center gap-2 py-1">
+          <div ref={scrolledContentRef} className="flex min-w-full flex-col items-center gap-2 py-1">
             {Array.from({ length: numPages }).map((_, idx) => {
               const p = idx + 1;
               return (
@@ -1079,6 +1129,8 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
                   defaultAspectRatio={defaultAspectRatio}
                   shouldRender={Math.abs(p - currentPage) <= 2}
                   disableTapZones={disableTapZones}
+                  tempOverlayColor={tempOverlayColor}
+                  isOledTheme={isOledTheme}
                   onEmitSelection={handleEmitSelection}
                   registerNode={registerPageNode}
                 />
@@ -1094,14 +1146,17 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   const allowInteractiveTurn = pageTurnAnimation && !disableTapZones && zoom <= 1.02;
 
   return (
-    <div ref={stageRef} className="h-full w-full bg-[#18191B]">
+    <div ref={stageRef} className="h-full w-full bg-bg">
       <div
         ref={paginatedScrollRef}
         onClick={handleContainerClick}
         {...gestureHandlers}
-        className="flex h-full w-full overflow-auto bg-[#18191B]"
+        className="flex h-full w-full overflow-auto bg-bg"
       >
-        <div className="m-auto flex min-h-full min-w-full items-center justify-center">
+        <div
+          ref={paginatedContentRef}
+          className="m-auto flex min-h-full min-w-full items-center justify-center"
+        >
           <PageTurnAnimator
             pageKey={currentPage}
             direction={direction}
@@ -1125,6 +1180,16 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
             <div className="flex items-start justify-center gap-1">
               <div className="relative inline-block shrink-0">
                 <canvas ref={singleCanvasRef} className="block bg-white" />
+                {tempOverlayColor && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-10"
+                    style={{
+                      backgroundColor: tempOverlayColor,
+                      mixBlendMode: isOledTheme ? 'multiply' : 'normal',
+                    }}
+                  />
+                )}
                 <PdfHighlightOverlay locatorKey={String(currentPage)} />
                 {primaryScale > 0 && (
                   <OfficialPdfTextLayer
@@ -1142,6 +1207,16 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
               {showRightPage && (
                 <div className="relative inline-block shrink-0">
                   <canvas ref={secondCanvasRef} className="block bg-white" />
+                  {tempOverlayColor && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 z-10"
+                      style={{
+                        backgroundColor: tempOverlayColor,
+                        mixBlendMode: isOledTheme ? 'multiply' : 'normal',
+                      }}
+                    />
+                  )}
                   <PdfHighlightOverlay locatorKey={String(currentPage + 1)} />
                   {secondaryScale > 0 && (
                     <OfficialPdfTextLayer

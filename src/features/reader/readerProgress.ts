@@ -103,6 +103,33 @@ export function computeTargetPageWidth(
   return Math.max(320, stageWidth - 16);
 }
 
+/**
+ * Calcula a largura alvo da página de PDF no modo Vertical (rolagem)
+ * respeitando fielmente Largura, Altura e Original (Item 3).
+ */
+export function computePdfContinuousWidth(
+  fitMode: ComicFitMode,
+  stage: { width: number; height: number },
+  basePageWidthPt: number,
+  defaultAspectRatio: number,
+  zoom: number,
+): number {
+  const safeZoom = Math.max(0.25, Math.min(4, Number.isFinite(zoom) ? zoom : 1));
+  const safeAspect = Math.max(0.25, defaultAspectRatio || 0.707);
+  const stageW = Math.max(240, stage.width);
+  const stageH = Math.max(200, stage.height - 8);
+
+  if (fitMode === 'height') {
+    return Math.max(200, Math.round(stageH * safeAspect * safeZoom));
+  }
+  if (fitMode === 'original') {
+    const naturalCssWidth = (basePageWidthPt > 0 ? basePageWidthPt : 595) * (96 / 72);
+    return Math.max(200, Math.round(naturalCssWidth * safeZoom));
+  }
+  // fitMode === 'width': ocupa toda a largura disponível da área de leitura
+  return Math.max(240, Math.round(stageW * safeZoom));
+}
+
 export interface ComicDimensions {
   width: number;
   height: number;

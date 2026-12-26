@@ -25,6 +25,7 @@ const baseSettings: AppSettings = {
     textAlign: 'justify',
     defaultMangaRtl: true,
     brightness: 1,
+    useSystemBrightness: true,
     lightTemperature: 0,
   },
   savedAppearances: [],

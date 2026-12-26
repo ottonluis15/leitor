@@ -206,6 +206,7 @@ export interface ReaderPreferences {
   textAlign: ReaderTextAlign;
   defaultMangaRtl: boolean;
   brightness: number;
+  useSystemBrightness: boolean;
   lightTemperature: number;
 }
 

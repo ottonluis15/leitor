@@ -3,16 +3,23 @@ import path from 'node:path';
 
 /**
  * Gera o conteúdo Kotlin de MainActivity.kt preservando o `package` original,
- * expondo área segura real (systemBars + displayCutout), modo imersivo e
- * brilho nativo da janela (com restauração automática ao pausar/sair).
+ * expondo:
+ * - Área segura real (systemBars + displayCutout)
+ * - Modo imersivo (ex.: paisagem)
+ * - Brilho nativo da janela + leitura do brilho atual do sistema (sem clarear ao reduzir)
+ * - Interceptação do botão/gesto voltar delegando para o frontend (fecha painéis/volta sem fechar o app)
+ * - Supressão do menu flutuante nativo de seleção (ActionMode) preservando as alças no leitor
  */
 export function buildMainActivityKotlin(packageName) {
   return `package ${packageName}
 
 import android.os.Bundle
+import android.provider.Settings
+import android.view.ActionMode
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -24,10 +31,33 @@ class MainActivity : TauriActivity() {
   @Volatile private var safeBottomDp: Float = 0f
   @Volatile private var safeLeftDp: Float = 0f
   @Volatile private var safeRightDp: Float = 0f
+  @Volatile private var suppressSystemSelectionMenu: Boolean = false
+
+  private val backCallback = object : OnBackPressedCallback(true) {
+    override fun handleOnBackPressed() {
+      val wv = webViewRef
+      if (wv == null) {
+        isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+        isEnabled = true
+        return
+      }
+      wv.evaluateJavascript("Boolean(window.__LEITOR_HANDLE_BACK__ && window.__LEITOR_HANDLE_BACK__())") { result ->
+        if (result != "true") {
+          runOnUiThread {
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+          }
+        }
+      }
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     WindowCompat.setDecorFitsSystemWindows(window, false)
+    onBackPressedDispatcher.addCallback(this, backCallback)
     val decor = window.decorView
     ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
       val bars = insets.getInsets(
@@ -50,6 +80,14 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(LeitorAndroidBridge(), "__LeitorAndroidBridge")
     ViewCompat.requestApplyInsets(window.decorView)
     dispatchSafeAreaToWebView()
+  }
+
+  override fun onActionModeStarted(mode: ActionMode?) {
+    if (suppressSystemSelectionMenu) {
+      // Remove os itens da barra flutuante do sistema mantendo a seleção e as alças ativas.
+      mode?.menu?.clear()
+    }
+    super.onActionModeStarted(mode)
   }
 
   override fun onPause() {
@@ -77,6 +115,24 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun readSystemBrightnessNormalized(): Float {
+    return try {
+      val currentWindowBrightness = window.attributes.screenBrightness
+      if (currentWindowBrightness > 0f && currentWindowBrightness <= 1f) {
+        return currentWindowBrightness.coerceIn(0.05f, 1.0f)
+      }
+      val raw = Settings.System.getInt(
+        contentResolver,
+        Settings.System.SCREEN_BRIGHTNESS,
+        128
+      )
+      val normalized = if (raw > 255) raw / 4095f else raw / 255f
+      normalized.coerceIn(0.05f, 1.0f)
+    } catch (_: Exception) {
+      0.5f
+    }
+  }
+
   private fun restoreBrightnessInternal() {
     runOnUiThread {
       val lp = window.attributes
@@ -91,6 +147,16 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun getSafeAreaInsets(): String {
       return "{\\"top\\":\${safeTopDp},\\"bottom\\":\${safeBottomDp},\\"left\\":\${safeLeftDp},\\"right\\":\${safeRightDp}}"
+    }
+
+    @JavascriptInterface
+    fun getCurrentSystemBrightness(): Float {
+      return readSystemBrightnessNormalized()
+    }
+
+    @JavascriptInterface
+    fun setSuppressSystemSelectionMenu(enabled: Boolean) {
+      suppressSystemSelectionMenu = enabled
     }
 
     @JavascriptInterface

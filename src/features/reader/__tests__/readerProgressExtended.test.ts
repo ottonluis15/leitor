@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeChapterProgressByPage,
   computeComicImageDimensions,
+  computePdfContinuousWidth,
   computeTargetPageWidth,
   formatPdfContinuousLocator,
   parsePdfLocator,
@@ -41,6 +42,22 @@ describe('readerProgress extended (Itens 4, 7, 12, 13, 14)', () => {
     expect(computeTargetPageWidth(1920, false)).toBe(670);
     expect(computeTargetPageWidth(1280, false, { isTouchLandscape: true })).toBe(1280);
     expect(computeTargetPageWidth(844, false, { isTouchLandscape: true })).toBe(844);
+  });
+
+  it('calcula largura de PDF no modo Vertical (rolagem) para Largura, Altura e Original', () => {
+    const stage = { width: 1000, height: 800 };
+    const ratio = 0.707;
+    const widthPt = 600;
+
+    expect(computePdfContinuousWidth('width', stage, widthPt, ratio, 1)).toBe(1000);
+    expect(computePdfContinuousWidth('width', stage, widthPt, ratio, 1.5)).toBe(1500);
+    // Altura: (800 - 8) * 0.707 = 560 px
+    expect(computePdfContinuousWidth('height', stage, widthPt, ratio, 1)).toBe(
+      Math.round(792 * ratio),
+    );
+    // Original: 600pt * (96/72) = 800 px
+    expect(computePdfContinuousWidth('original', stage, widthPt, ratio, 1)).toBe(800);
+    expect(computePdfContinuousWidth('original', stage, widthPt, ratio, 1.25)).toBe(1000);
   });
 
   it('serializa e lê locator contínuo de PDF com offset vertical exato (Item 12)', () => {

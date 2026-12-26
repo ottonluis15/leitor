@@ -26,6 +26,7 @@ pub struct ReaderPreferences {
     pub text_align: String,
     pub default_manga_rtl: bool,
     pub brightness: f64,
+    pub use_system_brightness: bool,
     pub light_temperature: i32,
 }
 
@@ -42,6 +43,7 @@ impl Default for ReaderPreferences {
             text_align: "left".to_string(),
             default_manga_rtl: true,
             brightness: 1.0,
+            use_system_brightness: true,
             light_temperature: 0,
         }
     }
@@ -174,6 +176,7 @@ mod tests {
         assert!(parsed.reader_prefs.page_turn_animation);
         assert_eq!(parsed.reader_prefs.font_weight, 400);
         assert!((parsed.reader_prefs.brightness - 1.0).abs() < f64::EPSILON);
+        assert!(parsed.reader_prefs.use_system_brightness);
         assert_eq!(parsed.reader_prefs.light_temperature, 0);
         assert!(parsed.saved_appearances.is_empty());
         assert!(parsed.active_appearance_id.is_none());

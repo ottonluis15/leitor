@@ -85,6 +85,8 @@ interface LazyThumbCardProps {
   initialSrc?: string;
   isActive: boolean;
   isSelected: boolean;
+  isLocated?: boolean;
+  registerNode?: (pageNumber: number, el: HTMLButtonElement | null) => void;
   getPageThumbnail?: (pageNumber: number) => Promise<string | null>;
   onClick: () => void;
 }
@@ -94,6 +96,8 @@ function LazyThumbCard({
   initialSrc,
   isActive,
   isSelected,
+  isLocated = false,
+  registerNode,
   getPageThumbnail,
   onClick,
 }: LazyThumbCardProps) {
@@ -134,16 +138,21 @@ function LazyThumbCard({
 
   return (
     <button
-      ref={ref}
+      ref={(el) => {
+        ref.current = el;
+        registerNode?.(pageNumber, el);
+      }}
       type="button"
       onClick={onClick}
       aria-pressed={isSelected}
       className={`flex flex-col items-center gap-1 rounded-[var(--radius-sm)] border p-1 transition-colors ${
-        isSelected
-          ? 'border-accent bg-bg-subtle'
-          : isActive
-            ? 'border-accent/60 bg-bg-elevated'
-            : 'border-border bg-bg-elevated hover:border-accent'
+        isLocated
+          ? 'border-accent bg-bg-subtle ring-2 ring-accent'
+          : isSelected
+            ? 'border-accent bg-bg-subtle'
+            : isActive
+              ? 'border-accent/60 bg-bg-elevated'
+              : 'border-border bg-bg-elevated hover:border-accent'
       }`}
     >
       {src ? (
@@ -158,7 +167,9 @@ function LazyThumbCard({
           {pageNumber}
         </div>
       )}
-      <span className="text-[10px] text-text-muted">Pág. {pageNumber}</span>
+      <span className="text-[10px] text-text-muted">
+        {isLocated ? `★ Pág. ${pageNumber}` : `Pág. ${pageNumber}`}
+      </span>
     </button>
   );
 }
@@ -179,6 +190,10 @@ export function ReaderLeftPanel({
 }: ReaderLeftPanelProps) {
   const [tab, setTab] = useState<LeftTab>('toc');
   const [tocQuery, setTocQuery] = useState('');
+  const [pageSearchInput, setPageSearchInput] = useState('');
+  const [pageSearchError, setPageSearchError] = useState<string | null>(null);
+  const [locatedPage, setLocatedPage] = useState<number | null>(null);
+  const thumbNodesRef = useRef<Map<number, HTMLButtonElement>>(new Map());
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [previewPage, setPreviewPage] = useState<{ pageNumber: number; src: string | null } | null>(null);
 
@@ -238,6 +253,29 @@ export function ReaderLeftPanel({
       else next.add(key);
       return next;
     });
+  };
+
+  const registerThumbNode = (pageNumber: number, el: HTMLButtonElement | null) => {
+    if (el) thumbNodesRef.current.set(pageNumber, el);
+    else thumbNodesRef.current.delete(pageNumber);
+  };
+
+  const handleLocatePage = () => {
+    const parsed = Number.parseInt(pageSearchInput.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setPageSearchError('Digite um número de página válido.');
+      return;
+    }
+    if (pageCount > 0 && parsed > pageCount) {
+      setPageSearchError(`Esta obra possui ${pageCount} páginas.`);
+      return;
+    }
+    setPageSearchError(null);
+    setLocatedPage(parsed);
+    const node = thumbNodesRef.current.get(parsed);
+    if (node) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   };
 
   const openThumbPreview = (pageNumber: number) => {
@@ -428,6 +466,52 @@ export function ReaderLeftPanel({
 
           {tab === 'thumbs' && hasThumbs && (
             <div className="space-y-3">
+              {/* Campo com lupa para localizar a página na grade sem abri-la (Item 4) */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleLocatePage();
+                }}
+                className="space-y-1"
+              >
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={pageCount || undefined}
+                      value={pageSearchInput}
+                      onChange={(e) => {
+                        setPageSearchInput(e.target.value);
+                        setPageSearchError(null);
+                      }}
+                      placeholder={`Localizar página (1–${pageCount})...`}
+                      aria-label="Localizar página nas miniaturas"
+                      className="h-9 w-full rounded-[var(--radius-md)] border border-border bg-bg-elevated pl-8 pr-2 text-xs text-text placeholder:text-text-muted focus:border-accent"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    aria-label="Localizar miniatura"
+                    title="Localizar na grade"
+                    className="touch-target inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-border bg-bg-elevated text-text hover:bg-bg-subtle"
+                  >
+                    <Search className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+                {pageSearchError && <p className="text-[11px] text-danger">{pageSearchError}</p>}
+                {locatedPage !== null && !pageSearchError && (
+                  <p className="text-[11px] text-accent-text">
+                    Página {locatedPage} destacada na grade. Toque na miniatura para abrir.
+                  </p>
+                )}
+              </form>
+
               {previewPage && (
                 <div className="space-y-2 rounded-[var(--radius-md)] border border-accent/50 bg-bg-elevated p-3">
                   <div className="flex items-center justify-between gap-2">
@@ -490,6 +574,8 @@ export function ReaderLeftPanel({
                       initialSrc={thumbByPage.get(p)}
                       isActive={currentLocation?.currentPage === p}
                       isSelected={previewPage?.pageNumber === p}
+                      isLocated={locatedPage === p}
+                      registerNode={registerThumbNode}
                       getPageThumbnail={getPageThumbnail}
                       onClick={() => openThumbPreview(p)}
                     />

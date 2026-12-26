@@ -34,6 +34,8 @@ interface ComicEngineProps {
   zoom: number;
   initialLocator: string | null;
   disableTapZones?: boolean;
+  tempOverlayColor?: string | null;
+  isOledTheme?: boolean;
   onZoomChange?: (zoom: number) => void;
   onLocationChange: (loc: ReaderLocation) => void;
   onThumbnailsLoaded: (thumbs: Array<{ index: number; label: string; src: string }>) => void;
@@ -52,6 +54,8 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     zoom,
     initialLocator,
     disableTapZones = false,
+    tempOverlayColor = null,
+    isOledTheme = false,
     onZoomChange,
     onLocationChange,
     onThumbnailsLoaded,
@@ -71,15 +75,19 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrolledContentRef = useRef<HTMLDivElement | null>(null);
   const paginatedScrollRef = useRef<HTMLDivElement | null>(null);
+  const paginatedContentRef = useRef<HTMLDivElement | null>(null);
   const pageNodesRef = useRef<Map<number, HTMLImageElement>>(new Map());
   const scrollRafRef = useRef<number | null>(null);
   const pageIdxRef = useRef(0);
 
   const activeScrollRef = flowMode === 'scrolled' ? scrollContainerRef : paginatedScrollRef;
+  const activeContentRef = flowMode === 'scrolled' ? scrolledContentRef : paginatedContentRef;
 
   const { shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
     containerRef: activeScrollRef,
+    contentRef: activeContentRef,
     zoom,
     minZoom: 0.5,
     maxZoom: 4,
@@ -220,13 +228,13 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     }
   }, [book.id, meta, pageIdx]);
 
-  // Posiciona na página atual ao entrar no modo contínuo
+  // Preserva a página atual ao alternar modo (scrolled/paginated) ou fitMode (Largura/Altura/Original).
   useEffect(() => {
     if (flowMode !== 'scrolled' || !meta) return;
     const target = pageIdxRef.current;
-    const timer = window.setTimeout(() => scrollToContinuousIndex(target), 40);
+    const timer = window.setTimeout(() => scrollToContinuousIndex(target), 50);
     return () => window.clearTimeout(timer);
-  }, [flowMode, meta, scrollToContinuousIndex]);
+  }, [flowMode, fitMode, meta, scrollToContinuousIndex]);
 
   const handleImageLoad = (idx: number, e: SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
@@ -283,7 +291,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     return (
       <div
         ref={stageRef}
-        className="flex h-full items-center justify-center bg-[#18191B] text-sm text-white/60"
+        className="flex h-full items-center justify-center bg-bg text-sm text-text-muted"
       >
         Abrindo {book.format.toUpperCase()}...
       </div>
@@ -294,7 +302,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     return (
       <div
         ref={stageRef}
-        className="flex h-full flex-col items-center justify-center gap-3 bg-[#18191B] p-6 text-center"
+        className="flex h-full flex-col items-center justify-center gap-3 bg-bg p-6 text-center"
       >
         <AlertCircle className="h-7 w-7 text-danger" aria-hidden="true" />
         <p className="max-w-md text-sm text-danger">
@@ -306,15 +314,15 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
 
   if (flowMode === 'scrolled') {
     return (
-      <div ref={stageRef} className="h-full w-full bg-[#18191B]">
+      <div ref={stageRef} className="h-full w-full bg-bg">
         <div
           ref={scrollContainerRef}
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
           {...gestureHandlers}
-          className="h-full w-full overflow-auto bg-[#18191B]"
+          className="h-full w-full overflow-auto bg-bg"
         >
-          <div className="flex min-w-full flex-col items-center gap-1 py-0.5">
+          <div ref={scrolledContentRef} className="flex min-w-full flex-col items-center gap-1 py-0.5">
             {meta.pageNames.map((_, idx) => {
               const dims = computeComicImageDimensions(
                 fitMode,
@@ -358,6 +366,16 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
                     style={style}
                     className="block select-none"
                   />
+                  {tempOverlayColor && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 z-10"
+                      style={{
+                        backgroundColor: tempOverlayColor,
+                        mixBlendMode: isOledTheme ? 'multiply' : 'normal',
+                      }}
+                    />
+                  )}
                   <PageInkOverlay locatorKey={String(idx)} isLightBackground={false} />
                 </div>
               );
@@ -430,6 +448,16 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
                 style={style}
                 className="block select-none"
               />
+              {tempOverlayColor && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-10"
+                  style={{
+                    backgroundColor: tempOverlayColor,
+                    mixBlendMode: isOledTheme ? 'multiply' : 'normal',
+                  }}
+                />
+              )}
               <PageInkOverlay locatorKey={String(idx)} isLightBackground={false} />
             </div>
           );
@@ -443,14 +471,17 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     pageTurnAnimation && !disableTapZones && !spreadNeedsHorizontalScroll && zoom <= 1.02;
 
   return (
-    <div ref={stageRef} className="h-full w-full bg-[#18191B]">
+    <div ref={stageRef} className="h-full w-full bg-bg">
       <div
         ref={paginatedScrollRef}
         onClick={handleContainerClick}
         {...gestureHandlers}
-        className="flex h-full w-full overflow-auto bg-[#18191B]"
+        className="flex h-full w-full overflow-auto bg-bg"
       >
-        <div className="m-auto flex min-h-full min-w-full items-center justify-center">
+        <div
+          ref={paginatedContentRef}
+          className="m-auto flex min-h-full min-w-full items-center justify-center"
+        >
           <PageTurnAnimator
             pageKey={pageIdx}
             direction={direction}

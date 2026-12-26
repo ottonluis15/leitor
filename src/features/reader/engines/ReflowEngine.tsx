@@ -34,6 +34,8 @@ interface ReflowEngineProps {
   doublePage?: boolean;
   initialLocator: string | null;
   initialPercentage?: number | null;
+  tempOverlayColor?: string | null;
+  isOledTheme?: boolean;
   annotations: AnnotationItem[];
   onLocationChange: (loc: ReaderLocation) => void;
   onTocLoaded: (toc: TocItem[]) => void;
@@ -122,6 +124,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     doublePage = false,
     initialLocator,
     initialPercentage = null,
+    tempOverlayColor = null,
+    isOledTheme = false,
     annotations,
     onLocationChange,
     onTocLoaded,
@@ -142,11 +146,14 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
   const appliedHighlightsRef = useRef<Set<string>>(new Set());
   const lastSelectionAtRef = useRef(0);
   const lastTouchDragAtRef = useRef(0);
+  const lastRelocateAtRef = useRef(0);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const systemReduced = useReducedMotion();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [currentLocatorKey, setCurrentLocatorKey] = useState('page-1');
+  const [inkVisible, setInkVisible] = useState(true);
+  const inkRevealTimerRef = useRef<number | null>(null);
 
   const callbacksRef = useRef({
     onLocationChange,
@@ -191,19 +198,41 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     }
   };
 
+  const beginPageTransition = () => {
+    // Oculta imediatamente o desenho da página anterior para nunca vazar na próxima (Item 5).
+    setInkVisible(false);
+    if (inkRevealTimerRef.current !== null) {
+      window.clearTimeout(inkRevealTimerRef.current);
+      inkRevealTimerRef.current = null;
+    }
+    inkRevealTimerRef.current = window.setTimeout(() => {
+      setInkVisible(true);
+      inkRevealTimerRef.current = null;
+    }, 650);
+  };
+
   useImperativeHandle(ref, () => ({
     prev: () => {
+      beginPageTransition();
       void viewRef.current?.prev();
     },
     next: () => {
+      beginPageTransition();
       void viewRef.current?.next();
     },
-    prevChapter: () => navigateChapter(-1),
-    nextChapter: () => navigateChapter(1),
+    prevChapter: () => {
+      beginPageTransition();
+      navigateChapter(-1);
+    },
+    nextChapter: () => {
+      beginPageTransition();
+      navigateChapter(1);
+    },
     goToPage: (page: number) => {
       const view = viewRef.current;
       const total = lastLocRef.current?.totalPages;
       if (!view) return;
+      beginPageTransition();
       if (total && total > 1) {
         const clamped = Math.max(1, Math.min(total, page));
         void view.goToFraction((clamped - 1) / (total - 1));
@@ -214,6 +243,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     goToLocator: (locator: string) => {
       const view = viewRef.current;
       if (!view) return;
+      beginPageTransition();
       if (locator.startsWith('fraction:')) {
         const frac = Number.parseFloat(locator.slice('fraction:'.length));
         if (Number.isFinite(frac)) {
@@ -224,6 +254,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       void view.goTo(locator);
     },
     goToFraction: (fraction: number) => {
+      beginPageTransition();
       void viewRef.current?.goToFraction(Math.max(0, Math.min(1, fraction)));
     },
     search: async (query: string): Promise<ReaderSearchHit[]> => {
@@ -290,8 +321,14 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         percentage: pct,
         fallbackFraction: frac,
       };
+      lastRelocateAtRef.current = performance.now();
       lastLocRef.current = loc;
       setCurrentLocatorKey(loc.locatorValue || 'page-1');
+      if (inkRevealTimerRef.current !== null) {
+        window.clearTimeout(inkRevealTimerRef.current);
+        inkRevealTimerRef.current = null;
+      }
+      setInkVisible(true);
       callbacksRef.current.onLocationChange(loc);
     };
 
@@ -379,8 +416,29 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         callbacksRef.current.onKeyDown?.(keyEv);
       });
 
+      // Suprime menu flutuante nativo em touch/Android preservando seleção e alças (Item 8).
+      doc.addEventListener('contextmenu', (ctxEv: MouseEvent) => {
+        const sel = doc.defaultView?.getSelection()?.toString() ?? '';
+        if (sel.trim().length > 0) {
+          ctxEv.preventDefault();
+        }
+      });
+
+      let selChangeTimer: number | null = null;
+      doc.addEventListener('selectionchange', () => {
+        if (selChangeTimer !== null) window.clearTimeout(selChangeTimer);
+        selChangeTimer = window.setTimeout(() => {
+          selChangeTimer = null;
+          const sel = doc.defaultView?.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+            emitSelection();
+          }
+        }, 140);
+      });
+
       let touchStartX = 0;
       let touchStartY = 0;
+      let touchStartRatio: number | null = null;
       let touchMoved = false;
 
       doc.addEventListener(
@@ -391,6 +449,14 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
             touchStartX = t.clientX;
             touchStartY = t.clientY;
             touchMoved = false;
+            const hostRect = hostRef.current?.getBoundingClientRect();
+            const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+            touchStartRatio = computeVisibleTapRatio(
+              t.clientX,
+              frameRect?.left ?? 0,
+              hostRect?.left ?? 0,
+              hostRect?.width || window.innerWidth,
+            );
           }
         },
         { passive: true },
@@ -403,6 +469,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           if (t && Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 12) {
             touchMoved = true;
             lastTouchDragAtRef.current = performance.now();
+            setInkVisible(false);
           }
         },
         { passive: true },
@@ -415,6 +482,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       doc.addEventListener('touchend', (te: TouchEvent) => {
         if (touchMoved) {
           lastTouchDragAtRef.current = performance.now();
+          if (inkRevealTimerRef.current !== null) window.clearTimeout(inkRevealTimerRef.current);
+          inkRevealTimerRef.current = window.setTimeout(() => setInkVisible(true), 650);
           return;
         }
         window.setTimeout(emitSelection, 60);
@@ -439,24 +508,29 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       doc.addEventListener('click', (clickEv: MouseEvent) => {
         const target = clickEv.target as HTMLElement | null;
         if (target?.closest('a')) return;
-        // Ignora click residual logo após seleção ou gesto de swipe/toque do paginator.
+        // Ignora click residual logo após seleção, swipe ou virada de página recém-concluída (Item 9).
         const now = performance.now();
         if (now - lastSelectionAtRef.current < 320) return;
-        if (now - lastTouchDragAtRef.current < 360) return;
+        if (now - lastTouchDragAtRef.current < 380) return;
+        if (now - lastRelocateAtRef.current < 420) return;
         const selection = doc.defaultView?.getSelection()?.toString() ?? '';
         if (selection.trim().length > 0) return;
 
         callbacksRef.current.onTextSelected?.(null);
 
-        // Coordenada relativa ao container VISÍVEL (nunca ao innerWidth expandido do iframe!).
+        // Usa a coordenada capturada antes do deslocamento (Item 9) ou recalcula contra o host visível.
         const hostRect = hostRef.current?.getBoundingClientRect();
         const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
-        const ratio = computeVisibleTapRatio(
-          clickEv.clientX,
-          frameRect?.left ?? 0,
-          hostRect?.left ?? 0,
-          hostRect?.width || window.innerWidth,
-        );
+        const ratio =
+          touchStartRatio !== null
+            ? touchStartRatio
+            : computeVisibleTapRatio(
+                clickEv.clientX,
+                frameRect?.left ?? 0,
+                hostRect?.left ?? 0,
+                hostRect?.width || window.innerWidth,
+              );
+        touchStartRatio = null;
 
         if (ratio < 0.25) callbacksRef.current.onSideTap('left');
         else if (ratio > 0.75) callbacksRef.current.onSideTap('right');
@@ -575,6 +649,10 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
 
     return () => {
       cancelled = true;
+      if (inkRevealTimerRef.current !== null) {
+        window.clearTimeout(inkRevealTimerRef.current);
+        inkRevealTimerRef.current = null;
+      }
       view.removeEventListener('relocate', handleRelocate);
       view.removeEventListener('load', handleLoad);
       view.removeEventListener('draw-annotation', handleDrawAnnotation);
@@ -642,17 +720,44 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     view.renderer.setStyles?.(buildReflowCss(palette, prefs));
   }, [palette, prefs, flowMode, doublePage, systemReduced]);
 
+  // Re-alinha colunas/zonas de toque após rotação de tela no Android (Item 9).
+  useEffect(() => {
+    const onOrientation = () => {
+      window.setTimeout(() => {
+        const view = viewRef.current;
+        if (view?.renderer) {
+          view.renderer.setStyles?.(buildReflowCss(palette, prefs));
+        }
+      }, 120);
+    };
+    window.addEventListener('orientationchange', onOrientation);
+    return () => window.removeEventListener('orientationchange', onOrientation);
+  }, [palette, prefs]);
+
   const isLightThemeBg = computeContrastRatio(palette.bg, '#000000') >= 5;
 
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: palette.bg }}>
       <div ref={hostRef} className="h-full w-full" />
-      <PageInkOverlay
-        locatorKey={currentLocatorKey}
-        isLightBackground={isLightThemeBg}
-        isReflowable
-        fontSizePx={prefs.fontSizePx}
-      />
+      {tempOverlayColor && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10"
+          style={{
+            backgroundColor: tempOverlayColor,
+            mixBlendMode: isOledTheme ? 'multiply' : 'normal',
+          }}
+        />
+      )}
+      {inkVisible && (
+        <PageInkOverlay
+          key={currentLocatorKey}
+          locatorKey={currentLocatorKey}
+          isLightBackground={isLightThemeBg}
+          isReflowable
+          fontSizePx={prefs.fontSizePx}
+        />
+      )}
       {loading && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-bg/90 text-sm text-text-muted">
           Abrindo {book.format.toUpperCase()}...

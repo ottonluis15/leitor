@@ -5,6 +5,7 @@ import {
   deleteAppearancePresetFromList,
   renameAppearancePresetInList,
 } from '@/components/appearance/appearancePresets';
+import { registerAndroidBackHandler } from '@/services/androidSystemUi';
 import { startCoverBackfill } from '@/services/coverBackfillService';
 import { isTauriRuntime, tauriApi } from '@/services/tauriApi';
 import { applyThemePalette, buildCustomTheme, BUILTIN_THEMES } from '@/styles/themes';
@@ -43,6 +44,7 @@ export const DEFAULT_READER_PREFS: ReaderPreferences = {
   textAlign: 'left',
   defaultMangaRtl: true,
   brightness: 1,
+  useSystemBrightness: true,
   lightTemperature: 0,
 };
 
@@ -74,6 +76,7 @@ interface AppContextValue {
   reloadSettings: () => Promise<void>;
   route: AppRoute;
   previousRoute: AppRoute;
+  readerOriginRoute: 'home' | 'library';
   navigate: (next: AppRoute) => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
@@ -102,6 +105,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settingsLoaded, setSettingsLoaded] = useState(!isTauri);
   const [route, setRoute] = useState<AppRoute>('home');
   const [previousRoute, setPreviousRoute] = useState<AppRoute>('library');
+  const [readerOriginRoute, setReaderOriginRoute] = useState<'home' | 'library'>('library');
   const [searchQuery, setSearchQuery] = useState('');
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [selectedBook, setSelectedBook] = useState<BookItem | null>(null);
@@ -301,11 +305,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const openBookReader = useCallback((bookId: string, initialLocator: string | null = null) => {
-    setActiveBookId(bookId);
-    setReaderInitialLocator(initialLocator);
-    setRoute('reader');
-  }, []);
+  const openBookReader = useCallback(
+    (bookId: string, initialLocator: string | null = null) => {
+      setActiveBookId(bookId);
+      setReaderInitialLocator(initialLocator);
+      const origin: 'home' | 'library' =
+        route === 'home' || (route === 'details' && previousRoute === 'home')
+          ? 'home'
+          : 'library';
+      setReaderOriginRoute(origin);
+      setRoute('reader');
+    },
+    [route, previousRoute],
+  );
+
+  // Botão/gesto voltar no Android fora do leitor: navega para a tela anterior antes de fechar o app.
+  useEffect(() => {
+    return registerAndroidBackHandler(() => {
+      if (route === 'reader' || route === 'home' || route === 'onboarding') {
+        return false;
+      }
+      if (selectedBook) {
+        setSelectedBook(null);
+        return true;
+      }
+      if (route === 'details') {
+        setRoute(previousRoute === 'details' ? 'library' : previousRoute);
+        return true;
+      }
+      setRoute('home');
+      return true;
+    });
+  }, [route, previousRoute, selectedBook]);
 
   const bumpLibrary = useCallback(() => {
     setLibraryVersion((v) => v + 1);
@@ -410,6 +441,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       reloadSettings,
       route,
       previousRoute,
+      readerOriginRoute,
       navigate,
       searchQuery,
       setSearchQuery,
@@ -441,6 +473,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       reloadSettings,
       route,
       previousRoute,
+      readerOriginRoute,
       navigate,
       searchQuery,
       libraryVersion,

@@ -2,6 +2,29 @@
 
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 
+## [0.4.0] - 2026-12-26
+
+### Adicionado
+- **Busca de página na aba Páginas:** novo campo numérico com lupa na grade de miniaturas que localiza, rola suavemente até a miniatura e a destaca com anel visual sem abrir a página (ela só abre ao tocar/clicar na miniatura).
+- **Opção "Usar brilho do sistema" no leitor:** novo toggle explícito no painel de Aparência (ativo por padrão) que mantém o brilho real do aparelho no Android e desativa o escurecimento no desktop, além de botão rápido para retornar ao sistema.
+- **Ponte nativa Android expandida (`MainActivity.kt`):** suporte a `OnBackPressedCallback` (fechar painéis/menus antes de voltar à tela de origem sem fechar o app), leitura real do brilho atual do sistema (`getCurrentSystemBrightness`) e supressão do menu flutuante nativo de seleção (`onActionModeStarted`) preservando seleção e alças.
+- **VersionCode Android explícito:** definido `versionCode: 4000` em `src-tauri/tauri.conf.json` (acima do cálculo automático `3000` da v0.3.0).
+
+### Alterado
+- **Fundo ao redor da página segue o tema ativo:** substituído o fundo fixo `#18191B` pelos tokens semânticos (`bg-bg`, `bg-bg-elevated`, `bg-border`, `var(--accent)`) em `ReaderScreen`, `PdfEngine`, `ComicEngine`, `CurvedPageTurn` e `ReaderSegmentedProgressBar`, acompanhando temas Branco, Creme, Escuro, Preto (OLED) e Personalizado.
+- **Temperatura de luz aplicada somente sobre a página:** o filtro quente/frio foi removido do container geral do leitor e movido para dentro de cada página em `PdfEngine`, `ComicEngine` e `ReflowEngine`, acompanhando zoom, rolagem e animação sem alterar fundo nem controles.
+- **Retorno ao sair do leitor:** ao voltar pelo botão da barra ou pelo gesto/botão Voltar no Android, o progresso é salvo e o app retorna à tela de onde a obra foi aberta (`Início` ou `Biblioteca`).
+
+### Corrigido
+- **Pinça fluida no Android (`useViewportZoomPan`):** o zoom de 2 dedos agora aplica `transform: translate3d(...) scale(...)` diretamente via GPU (com `requestAnimationFrame` e zero `setState` por frame), mantendo o ponto focal preso aos dedos e renderizando em alta resolução somente ao soltar. O arraste com zoom também foi agrupado via `rAF`.
+- **Modos Largura, Altura e Original na rolagem vertical:** `PdfEngine` (via `computePdfContinuousWidth`) e `ComicEngine` agora aplicam os três modos também no modo Vertical (rolagem), preservando a página atual ao alternar.
+- **Desenho em MOBI não vaza para a página seguinte:** `ReflowEngine` oculta o `PageInkOverlay` imediatamente no início da transição/arraste e vincula cada traço estritamente à chave do locator atual (`key={currentLocatorKey}`).
+- **Brilho no Android não clareia ao reduzir:** o controle parte do brilho real lido do sistema (`clampBrightnessFromSystem`), nunca salta para um nível mais claro ao começar a reduzir e restaura o brilho original ao sair do leitor.
+- **Seleção de texto no Android:** combinado o tratamento nativo de `ActionMode` com listener `selectionchange` (debounce de 140 ms) e `contextmenu` prevenido nos iframes de `ReflowEngine` e dentro da `OfficialPdfTextLayer` do `PdfEngine`, exibindo a barra de marca-texto e comentário do app sem perder seleção nem alças.
+- **Zonas de toque em MOBI na paisagem:** `touchStartRatio` é capturado no `touchstart` antes do deslocamento do iframe, cliques até `420 ms` após `relocate` são ignorados e os estilos do viewport são reaplicados em `orientationchange` — toques laterais apenas viram página e somente o centro abre o menu.
+
+---
+
 ## [0.3.0] - 2026-12-24
 
 ### Correções Críticas

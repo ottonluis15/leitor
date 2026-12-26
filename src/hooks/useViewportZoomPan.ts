@@ -5,6 +5,27 @@ export interface FocalPoint {
   y: number;
 }
 
+export interface PinchGpuTransform {
+  relScale: number;
+  targetZoom: number;
+  tx: number;
+  ty: number;
+}
+
+function resetGpuTransform(el: HTMLElement | null | undefined): void {
+  if (!el) return;
+  el.style.transform = '';
+  el.style.transformOrigin = '';
+  el.style.willChange = '';
+}
+
+function applyGpuTransform(el: HTMLElement | null | undefined, tf: PinchGpuTransform): void {
+  if (!el) return;
+  el.style.transformOrigin = '0 0';
+  el.style.willChange = 'transform';
+  el.style.transform = `translate3d(${tf.tx.toFixed(1)}px, ${tf.ty.toFixed(1)}px, 0) scale(${tf.relScale.toFixed(4)})`;
+}
+
 /**
  * Calcula novo `scrollLeft`/`scrollTop` para manter exatamente o ponto focal
  * sob os dedos ao alterar o zoom de `prevZoom` para `nextZoom`.
@@ -26,6 +47,28 @@ export function computeFocalScroll(
 }
 
 /**
+ * Calcula a transformação GPU instantânea durante o gesto de pinça (zero `setState`),
+ * mantendo o ponto focal inicial colado exatamente no ponto médio atual dos dedos.
+ */
+export function computePinchGpuTransform(
+  startZoom: number,
+  startDist: number,
+  currDist: number,
+  startMidInContent: FocalPoint,
+  currMidInContent: FocalPoint,
+  minZoom: number,
+  maxZoom: number,
+): PinchGpuTransform {
+  const safeStartDist = Math.max(12, startDist);
+  const rawZoom = startZoom * (Math.max(12, currDist) / safeStartDist);
+  const targetZoom = Math.max(minZoom, Math.min(maxZoom, rawZoom));
+  const relScale = targetZoom / Math.max(0.1, startZoom);
+  const tx = currMidInContent.x - startMidInContent.x * relScale;
+  const ty = currMidInContent.y - startMidInContent.y * relScale;
+  return { relScale, targetZoom, tx, ty };
+}
+
+/**
  * Detecta se dois toques consecutivos configuram um toque duplo.
  */
 export function isDoubleTap(
@@ -42,6 +85,8 @@ export function isDoubleTap(
 
 interface UseViewportZoomPanOptions {
   containerRef: RefObject<HTMLElement | null>;
+  /** Elemento interno que recebe `transform: translate3d(...) scale(...)` via GPU durante a pinça. */
+  contentRef?: RefObject<HTMLElement | null>;
   zoom: number;
   minZoom?: number;
   maxZoom?: number;
@@ -64,14 +109,16 @@ function midpoint(a: PointerPos, b: PointerPos): PointerPos {
 }
 
 /**
- * Controlador de gestos reutilizável para Android/desktop:
- * - Pinça (2 dedos) centrada exatamente no ponto focal entre os dedos
+ * Controlador de gestos reutilizável para Android/desktop (v0.4.0):
+ * - Pinça (2 dedos) 100% GPU via `transform: translate3d(...) scale(...)` em rAF,
+ *   zero `setState` durante o movimento, re-render em alta resolução só ao soltar!
  * - Arraste (pan) nas 2 direções quando `zoom > 1` ou há overflow
  * - Toque duplo para ampliar (~2x) ou restaurar (1x) sem virar página por engano
  * - Compatível com modo desenho (1 dedo desenha, 2 dedos fazem pinça/zoom)
  */
 export function useViewportZoomPan({
   containerRef,
+  contentRef,
   zoom,
   minZoom = 0.5,
   maxZoom = 4,
@@ -83,7 +130,13 @@ export function useViewportZoomPan({
   const pinchRef = useRef<{
     startDist: number;
     startZoom: number;
-    lastMid: PointerPos;
+    startMidInContainer: FocalPoint;
+    startMidInContent: FocalPoint;
+    startScrollLeft: number;
+    startScrollTop: number;
+    latestZoom: number;
+    latestMidInContainer: FocalPoint;
+    latestTransform: PinchGpuTransform;
   } | null>(null);
   const panRef = useRef<{
     pointerId: number;
@@ -91,8 +144,12 @@ export function useViewportZoomPan({
     startY: number;
     lastX: number;
     lastY: number;
+    pendingDx: number;
+    pendingDy: number;
     moved: boolean;
   } | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
+  const panRafRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
   const suppressClickUntilRef = useRef(0);
@@ -107,6 +164,13 @@ export function useViewportZoomPan({
     onZoomChangeRef.current = onZoomChange;
   });
 
+  useEffect(() => {
+    return () => {
+      if (pinchRafRef.current !== null) window.cancelAnimationFrame(pinchRafRef.current);
+      if (panRafRef.current !== null) window.cancelAnimationFrame(panRafRef.current);
+    };
+  }, []);
+
   // Aplica scroll focal logo após o React atualizar dimensões com o novo zoom.
   useEffect(() => {
     const pending = pendingScrollRef.current;
@@ -118,6 +182,14 @@ export function useViewportZoomPan({
       container.scrollTop = pending.top;
     });
   }, [zoom, containerRef]);
+
+  const clearGpuTransform = useCallback(() => {
+    if (pinchRafRef.current !== null) {
+      window.cancelAnimationFrame(pinchRafRef.current);
+      pinchRafRef.current = null;
+    }
+    resetGpuTransform(contentRef?.current);
+  }, [contentRef]);
 
   const applyZoomAtPoint = useCallback(
     (nextRaw: number, clientX: number, clientY: number) => {
@@ -139,6 +211,38 @@ export function useViewportZoomPan({
     [containerRef, minZoom, maxZoom],
   );
 
+  const commitPinch = useCallback(() => {
+    const pinch = pinchRef.current;
+    if (!pinch) return;
+    pinchRef.current = null;
+    clearGpuTransform();
+
+    const finalZoom = Math.max(
+      minZoom,
+      Math.min(maxZoom, Math.round(pinch.latestZoom * 100) / 100),
+    );
+    const container = containerRef.current;
+    if (container) {
+      const contentX = pinch.startScrollLeft + pinch.startMidInContainer.x;
+      const contentY = pinch.startScrollTop + pinch.startMidInContainer.y;
+      const ratio = finalZoom / Math.max(0.1, pinch.startZoom);
+      pendingScrollRef.current = {
+        left: Math.max(0, contentX * ratio - pinch.latestMidInContainer.x),
+        top: Math.max(0, contentY * ratio - pinch.latestMidInContainer.y),
+      };
+    }
+
+    if (Math.abs(finalZoom - pinch.startZoom) > 0.005) {
+      zoomRef.current = finalZoom;
+      onZoomChangeRef.current?.(finalZoom);
+    } else if (container && pendingScrollRef.current) {
+      const p = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      container.scrollLeft = p.left;
+      container.scrollTop = p.top;
+    }
+  }, [clearGpuTransform, containerRef, minZoom, maxZoom]);
+
   const shouldSuppressClick = useCallback(
     () => performance.now() < suppressClickUntilRef.current,
     [],
@@ -146,21 +250,36 @@ export function useViewportZoomPan({
 
   const onPointerDown = useCallback(
     (e: PointerEvent<HTMLElement>) => {
-      // Nunca interfere com seleção de texto ou botões internos
       const target = e.target as HTMLElement | null;
       if (target?.closest('[data-pdf-text], button, input, textarea, a')) return;
 
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (pointersRef.current.size === 2) {
+        const container = containerRef.current;
+        const rect = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
+        const scrollLeft = container?.scrollLeft ?? 0;
+        const scrollTop = container?.scrollTop ?? 0;
         const [a, b] = Array.from(pointersRef.current.values()) as [PointerPos, PointerPos];
+        const mid = midpoint(a, b);
+        const startMidInContainer = { x: mid.x - rect.left, y: mid.y - rect.top };
+        const startMidInContent = {
+          x: startMidInContainer.x + scrollLeft,
+          y: startMidInContainer.y + scrollTop,
+        };
         pinchRef.current = {
           startDist: Math.max(12, dist(a, b)),
           startZoom: zoomRef.current,
-          lastMid: midpoint(a, b),
+          startMidInContainer,
+          startMidInContent,
+          startScrollLeft: scrollLeft,
+          startScrollTop: scrollTop,
+          latestZoom: zoomRef.current,
+          latestMidInContainer: startMidInContainer,
+          latestTransform: { relScale: 1, targetZoom: zoomRef.current, tx: 0, ty: 0 },
         };
         panRef.current = null;
-        suppressClickUntilRef.current = performance.now() + 450;
+        suppressClickUntilRef.current = performance.now() + 500;
         return;
       }
 
@@ -179,6 +298,8 @@ export function useViewportZoomPan({
           startY: e.clientY,
           lastX: e.clientX,
           lastY: e.clientY,
+          pendingDx: 0,
+          pendingDy: 0,
           moved: false,
         };
       }
@@ -193,25 +314,45 @@ export function useViewportZoomPan({
 
       const container = containerRef.current;
 
-      // Pinça com 2 dedos
-      if (pinchRef.current && pointersRef.current.size >= 2) {
+      // Pinça com 2 dedos: APENAS transform GPU via rAF (zero re-render React!).
+      const pinch = pinchRef.current;
+      if (pinch && pointersRef.current.size >= 2) {
+        const rect = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
         const [a, b] = Array.from(pointersRef.current.values()) as [PointerPos, PointerPos];
         const currDist = Math.max(12, dist(a, b));
         const currMid = midpoint(a, b);
-        const scale = currDist / pinchRef.current.startDist;
-        const targetZoom = pinchRef.current.startZoom * scale;
+        const currMidInContainer = { x: currMid.x - rect.left, y: currMid.y - rect.top };
+        const currMidInContent = {
+          x: currMidInContainer.x + pinch.startScrollLeft,
+          y: currMidInContainer.y + pinch.startScrollTop,
+        };
 
-        if (container) {
-          container.scrollLeft -= currMid.x - pinchRef.current.lastMid.x;
-          container.scrollTop -= currMid.y - pinchRef.current.lastMid.y;
+        const tf = computePinchGpuTransform(
+          pinch.startZoom,
+          pinch.startDist,
+          currDist,
+          pinch.startMidInContent,
+          currMidInContent,
+          minZoom,
+          maxZoom,
+        );
+        pinch.latestZoom = tf.targetZoom;
+        pinch.latestMidInContainer = currMidInContainer;
+        pinch.latestTransform = tf;
+        suppressClickUntilRef.current = performance.now() + 500;
+
+        if (pinchRafRef.current === null) {
+          pinchRafRef.current = window.requestAnimationFrame(() => {
+            pinchRafRef.current = null;
+            const activePinch = pinchRef.current;
+            if (!activePinch) return;
+            applyGpuTransform(contentRef?.current, activePinch.latestTransform);
+          });
         }
-        pinchRef.current.lastMid = currMid;
-        applyZoomAtPoint(targetZoom, currMid.x, currMid.y);
-        suppressClickUntilRef.current = performance.now() + 450;
         return;
       }
 
-      // Pan com 1 dedo / mouse quando ampliado
+      // Pan com 1 dedo / mouse quando ampliado (batched em rAF, zero re-render React!)
       const pan = panRef.current;
       if (!pan || pan.pointerId !== e.pointerId || !container) return;
 
@@ -219,15 +360,26 @@ export function useViewportZoomPan({
       if (!pan.moved && totalDist < 8) return;
 
       pan.moved = true;
-      const dx = e.clientX - pan.lastX;
-      const dy = e.clientY - pan.lastY;
+      pan.pendingDx += e.clientX - pan.lastX;
+      pan.pendingDy += e.clientY - pan.lastY;
       pan.lastX = e.clientX;
       pan.lastY = e.clientY;
-      container.scrollLeft -= dx;
-      container.scrollTop -= dy;
-      suppressClickUntilRef.current = performance.now() + 260;
+      suppressClickUntilRef.current = performance.now() + 280;
+
+      if (panRafRef.current === null) {
+        panRafRef.current = window.requestAnimationFrame(() => {
+          panRafRef.current = null;
+          const activePan = panRef.current;
+          const c = containerRef.current;
+          if (!activePan || !c) return;
+          c.scrollLeft -= activePan.pendingDx;
+          c.scrollTop -= activePan.pendingDy;
+          activePan.pendingDx = 0;
+          activePan.pendingDy = 0;
+        });
+      }
     },
-    [applyZoomAtPoint, containerRef],
+    [containerRef, contentRef, minZoom, maxZoom],
   );
 
   const onPointerUp = useCallback(
@@ -237,8 +389,8 @@ export function useViewportZoomPan({
       const didPanMove = Boolean(pan && pan.pointerId === e.pointerId && pan.moved);
 
       pointersRef.current.delete(e.pointerId);
-      if (pointersRef.current.size < 2) {
-        pinchRef.current = null;
+      if (wasPinching && pointersRef.current.size < 2) {
+        commitPinch();
       }
       if (pan && pan.pointerId === e.pointerId) {
         panRef.current = null;
@@ -260,14 +412,19 @@ export function useViewportZoomPan({
         }
       }
     },
-    [applyZoomAtPoint, doubleTapZoom, drawMode],
+    [applyZoomAtPoint, commitPinch, doubleTapZoom, drawMode],
   );
 
-  const onPointerCancel = useCallback((e: PointerEvent<HTMLElement>) => {
-    pointersRef.current.delete(e.pointerId);
-    if (pointersRef.current.size < 2) pinchRef.current = null;
-    if (panRef.current?.pointerId === e.pointerId) panRef.current = null;
-  }, []);
+  const onPointerCancel = useCallback(
+    (e: PointerEvent<HTMLElement>) => {
+      pointersRef.current.delete(e.pointerId);
+      if (pinchRef.current && pointersRef.current.size < 2) {
+        commitPinch();
+      }
+      if (panRef.current?.pointerId === e.pointerId) panRef.current = null;
+    },
+    [commitPinch],
+  );
 
   return {
     shouldSuppressClick,

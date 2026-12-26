@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { computeViewportInfo } from '../useBreakpoint';
-import { computeFocalScroll, isDoubleTap } from '../useViewportZoomPan';
+import {
+  computeFocalScroll,
+  computePinchGpuTransform,
+  isDoubleTap,
+} from '../useViewportZoomPan';
 
 describe('useViewportZoomPan & useBreakpoint (Itens 6, 7, 8)', () => {
   it('mantém o ponto focal sob os dedos durante pinça', () => {
@@ -8,6 +12,35 @@ describe('useViewportZoomPan & useBreakpoint (Itens 6, 7, 8)', () => {
     // Conteúdo sob os dedos era (300, 350); em zoom 2x fica em (600, 700), então scroll = (400, 550)
     expect(next.left).toBeCloseTo(400, 3);
     expect(next.top).toBeCloseTo(550, 3);
+  });
+
+  it('calcula transformação GPU da pinça mantendo o ponto focal preso aos dedos', () => {
+    const tf = computePinchGpuTransform(
+      1,
+      100,
+      200,
+      { x: 150, y: 200 },
+      { x: 180, y: 220 },
+      0.5,
+      4,
+    );
+    expect(tf.targetZoom).toBeCloseTo(2, 3);
+    expect(tf.relScale).toBeCloseTo(2, 3);
+    // Ponto (150, 200) * 2 + (tx, ty) = (180, 220) => tx = -120, ty = -180
+    expect(tf.tx).toBeCloseTo(-120, 3);
+    expect(tf.ty).toBeCloseTo(-180, 3);
+
+    const clamped = computePinchGpuTransform(
+      2,
+      100,
+      500,
+      { x: 100, y: 100 },
+      { x: 100, y: 100 },
+      0.5,
+      4,
+    );
+    expect(clamped.targetZoom).toBe(4);
+    expect(clamped.relScale).toBe(2);
   });
 
   it('distingue toque duplo de dois toques lentos ou distantes', () => {
