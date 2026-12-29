@@ -87,11 +87,25 @@ pub async fn pick_and_export_backup_zip(
             .map_err(|e| e.to_string())?;
 
             let copy_res = (|| -> Result<(), String> {
+                use std::io::Write;
+                let expected_size = std::fs::metadata(&tmp_zip)
+                    .map_err(|e| format!("Falha ao verificar backup gerado: {e}"))?
+                    .len();
+                if expected_size == 0 {
+                    return Err("O arquivo de backup gerado está vazio (0 bytes).".to_string());
+                }
                 let mut reader = std::fs::File::open(&tmp_zip).map_err(|e| e.to_string())?;
                 let mut writer = saf
                     .open_file_writable(&target_uri)
                     .map_err(|e| e.to_string())?;
-                std::io::copy(&mut reader, &mut writer).map_err(|e| e.to_string())?;
+                let copied = std::io::copy(&mut reader, &mut writer).map_err(|e| e.to_string())?;
+                writer.flush().map_err(|e| format!("Falha ao concluir gravação do backup: {e}"))?;
+                let _ = writer.sync_all();
+                if copied == 0 || copied != expected_size {
+                    return Err(format!(
+                        "Gravação incompleta do backup no Android ({copied} de {expected_size} bytes)."
+                    ));
+                }
                 Ok(())
             })();
             let _ = std::fs::remove_file(&tmp_zip);
@@ -132,11 +146,17 @@ pub async fn pick_and_restore_backup_zip(
             let tmp_zip = cache_dir.join(format!("backup_restore_{}.zip", uuid::Uuid::now_v7()));
 
             let copy_res = (|| -> Result<(), String> {
+                use std::io::Write;
                 let mut reader = saf
                     .open_file_readable_uri(&source_uri)
                     .map_err(|e| e.to_string())?;
                 let mut writer = std::fs::File::create(&tmp_zip).map_err(|e| e.to_string())?;
-                std::io::copy(&mut reader, &mut writer).map_err(|e| e.to_string())?;
+                let copied = std::io::copy(&mut reader, &mut writer).map_err(|e| e.to_string())?;
+                writer.flush().map_err(|e| e.to_string())?;
+                let _ = writer.sync_all();
+                if copied == 0 {
+                    return Err("O arquivo de backup selecionado está vazio (0 bytes).".to_string());
+                }
                 Ok(())
             })();
             if let Err(err) = copy_res {

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Search, X } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import type { ReaderSearchHit } from './readerTypes';
 
 interface ReaderSearchPanelProps {
@@ -71,17 +72,19 @@ export function ReaderSearchPanel({
             {searching ? '...' : 'Buscar'}
           </button>
         </form>
-        <button
-          type="button"
-          onClick={() => {
-            onClear();
-            onClose();
-          }}
-          aria-label="Fechar busca"
-          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <ActionTooltip label="Fechar busca" shortcut="Esc">
+          <button
+            type="button"
+            onClick={() => {
+              onClear();
+              onClose();
+            }}
+            aria-label="Fechar busca"
+            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </ActionTooltip>
       </div>
 
       {searched && (

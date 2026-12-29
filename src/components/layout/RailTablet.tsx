@@ -1,4 +1,5 @@
 import { BookMarked, FolderKanban, Heart, Highlighter, Home, Library, Settings } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { getDictionary } from '@/i18n';
 import { useAppStore, type AppRoute } from '@/state/useAppStore';
 
@@ -30,39 +31,40 @@ export function RailTablet() {
         {items.map(({ id, label, icon: Icon }) => {
           const active = route === id;
           return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => navigate(id)}
-              aria-current={active ? 'page' : undefined}
-              aria-label={label}
-              title={label}
-              className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-md)] transition-colors ${
-                active
-                  ? 'bg-bg-subtle text-accent-text'
-                  : 'text-text-muted hover:bg-bg-subtle hover:text-text'
-              }`}
-            >
-              <Icon className="h-5 w-5" aria-hidden="true" />
-            </button>
+            <ActionTooltip key={id} label={label}>
+              <button
+                type="button"
+                onClick={() => navigate(id)}
+                aria-current={active ? 'page' : undefined}
+                aria-label={label}
+                className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-md)] transition-colors duration-150 ${
+                  active
+                    ? 'bg-bg-subtle text-accent-text'
+                    : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+                }`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </ActionTooltip>
           );
         })}
       </nav>
 
-      <button
-        type="button"
-        onClick={() => navigate('settings')}
-        aria-current={route === 'settings' || route === 'poc' ? 'page' : undefined}
-        aria-label={dict.nav.settings}
-        title={dict.nav.settings}
-        className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-md)] transition-colors ${
-          route === 'settings' || route === 'poc'
-            ? 'bg-bg-subtle text-accent-text'
-            : 'text-text-muted hover:bg-bg-subtle hover:text-text'
-        }`}
-      >
-        <Settings className="h-5 w-5" aria-hidden="true" />
-      </button>
+      <ActionTooltip label={dict.nav.settings}>
+        <button
+          type="button"
+          onClick={() => navigate('settings')}
+          aria-current={route === 'settings' || route === 'poc' ? 'page' : undefined}
+          aria-label={dict.nav.settings}
+          className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-md)] transition-colors duration-150 ${
+            route === 'settings' || route === 'poc'
+              ? 'bg-bg-subtle text-accent-text'
+              : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+          }`}
+        >
+          <Settings className="h-5 w-5" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
     </aside>
   );
 }

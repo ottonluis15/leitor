@@ -63,7 +63,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("book", |ctx, request, responder| {
             let app_handle = ctx.app_handle().clone();
             let state = app_handle.state::<Arc<AppState>>().inner().clone();
-            std::thread::spawn(move || {
+            tauri::async_runtime::spawn_blocking(move || {
                 let response = protocol::handle_book_request(app_handle, state, request);
                 responder.respond(response);
             });

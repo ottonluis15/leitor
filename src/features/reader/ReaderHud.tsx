@@ -12,6 +12,7 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { formatPageProgressLabel, pageFromFraction } from './readerProgress';
 import { ReaderSegmentedProgressBar } from './ReaderSegmentedProgressBar';
 import type { ReaderLocation } from './readerTypes';
@@ -63,103 +64,113 @@ export function ReaderTopBar({
       }`}
     >
       <div className="flex min-w-0 items-center gap-1">
-        <button
-          type="button"
-          tabIndex={visible ? 0 : -1}
-          onClick={onBack}
-          aria-label="Voltar"
-          className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          <ArrowLeft className="h-5 w-5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          tabIndex={visible ? 0 : -1}
-          onClick={onToggleLeftPanel}
-          aria-label="Abrir sumário e marcadores"
-          title="Sumário (T)"
-          className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          <List className="h-5 w-5" aria-hidden="true" />
-        </button>
+        <ActionTooltip label="Voltar" shortcut="Esc">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onBack}
+            aria-label="Voltar"
+            className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </ActionTooltip>
+        <ActionTooltip label="Sumário" shortcut="T">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onToggleLeftPanel}
+            aria-label="Abrir sumário e marcadores"
+            className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+          >
+            <List className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </ActionTooltip>
         <h1 className="truncate text-sm font-semibold text-text">{title}</h1>
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
-        <button
-          type="button"
-          tabIndex={visible ? 0 : -1}
-          onClick={onToggleSearch}
-          aria-label="Buscar no livro"
-          title="Buscar (Ctrl+F)"
-          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          <Search className="h-5 w-5" aria-hidden="true" />
-        </button>
-        {onTogglePeek && (
+        <ActionTooltip label="Buscar" shortcut="Ctrl+F">
           <button
             type="button"
             tabIndex={visible ? 0 : -1}
-            onClick={onTogglePeek}
-            aria-label={peekActive ? 'Encerrar modo folhear' : 'Folhear sem alterar progresso'}
-            aria-pressed={peekActive}
-            title="Page Flip (folhear sem salvar progresso)"
-            className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] ${
-              peekActive ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+            onClick={onToggleSearch}
+            aria-label="Buscar no livro"
+            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+          >
+            <Search className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </ActionTooltip>
+        {onTogglePeek && (
+          <ActionTooltip label={peekActive ? 'Encerrar espiada' : 'Folhear (Page Flip)'}>
+            <button
+              type="button"
+              tabIndex={visible ? 0 : -1}
+              onClick={onTogglePeek}
+              aria-label={peekActive ? 'Encerrar modo folhear' : 'Folhear sem alterar progresso'}
+              aria-pressed={peekActive}
+              className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+                peekActive ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+              }`}
+            >
+              <FlipHorizontal2 className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </ActionTooltip>
+        )}
+        <ActionTooltip label={isBookmarked ? 'Remover marcador' : 'Marcador'} shortcut="B">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onToggleBookmark}
+            aria-label={isBookmarked ? 'Remover marcador' : 'Adicionar marcador'}
+            aria-pressed={isBookmarked}
+            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+          >
+            {isBookmarked ? (
+              <BookmarkCheck className="h-5 w-5 text-accent" aria-hidden="true" />
+            ) : (
+              <Bookmark className="h-5 w-5" aria-hidden="true" />
+            )}
+          </button>
+        </ActionTooltip>
+        <ActionTooltip label={drawMode ? 'Sair do desenho' : 'Desenhar'} shortcut="D">
+          <button
+            type="button"
+            tabIndex={visible ? 0 : -1}
+            onClick={onToggleDrawMode}
+            aria-label={drawMode ? 'Sair do modo desenho' : 'Ativar modo desenho'}
+            aria-pressed={drawMode}
+            className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+              drawMode ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
             }`}
           >
-            <FlipHorizontal2 className="h-5 w-5" aria-hidden="true" />
+            <PenTool className="h-5 w-5" aria-hidden="true" />
           </button>
-        )}
-        <button
-          type="button"
-          tabIndex={visible ? 0 : -1}
-          onClick={onToggleBookmark}
-          aria-label={isBookmarked ? 'Remover marcador' : 'Adicionar marcador'}
-          aria-pressed={isBookmarked}
-          title="Marcador (B)"
-          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          {isBookmarked ? (
-            <BookmarkCheck className="h-5 w-5 text-accent" aria-hidden="true" />
-          ) : (
-            <Bookmark className="h-5 w-5" aria-hidden="true" />
-          )}
-        </button>
-        <button
-          type="button"
-          tabIndex={visible ? 0 : -1}
-          onClick={onToggleDrawMode}
-          aria-label={drawMode ? 'Sair do modo desenho' : 'Ativar modo desenho'}
-          aria-pressed={drawMode}
-          title="Desenhar (D)"
-          className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] ${
-            drawMode ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
-          }`}
-        >
-          <PenTool className="h-5 w-5" aria-hidden="true" />
-        </button>
+        </ActionTooltip>
         {showShortcutsButton && onOpenShortcuts && (
+          <ActionTooltip label="Atalhos" shortcut="?">
+            <button
+              type="button"
+              tabIndex={visible ? 0 : -1}
+              onClick={onOpenShortcuts}
+              aria-label="Atalhos de teclado"
+              className="touch-target hidden items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle md:inline-flex"
+            >
+              <Keyboard className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </ActionTooltip>
+        )}
+        <ActionTooltip label="Aparência e ajustes">
           <button
             type="button"
             tabIndex={visible ? 0 : -1}
-            onClick={onOpenShortcuts}
-            aria-label="Atalhos de teclado"
-            title="Atalhos (?)"
-            className="touch-target hidden items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle md:inline-flex"
+            onClick={onToggleAppearance}
+            aria-label="Aparência e configurações de leitura"
+            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
           >
-            <Keyboard className="h-5 w-5" aria-hidden="true" />
+            <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
           </button>
-        )}
-        <button
-          type="button"
-          tabIndex={visible ? 0 : -1}
-          onClick={onToggleAppearance}
-          aria-label="Aparência e configurações de leitura"
-          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
-        </button>
+        </ActionTooltip>
       </div>
     </header>
   );
@@ -262,15 +273,16 @@ export function ReaderBottomBar({
       <div className="mx-auto flex max-w-3xl flex-col gap-1.5">
         <div className="flex items-center gap-2">
           {hasChapters && onPrevChapter && (
-            <button
-              type="button"
-              onClick={onPrevChapter}
-              aria-label="Capítulo anterior"
-              title="Capítulo anterior"
-              className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:bg-bg-subtle hover:text-text"
-            >
-              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <ActionTooltip label="Capítulo anterior" placement="top">
+              <button
+                type="button"
+                onClick={onPrevChapter}
+                aria-label="Capítulo anterior"
+                className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </ActionTooltip>
           )}
 
           {totalPages ? (
@@ -313,15 +325,16 @@ export function ReaderBottomBar({
           )}
 
           {hasChapters && onNextChapter && (
-            <button
-              type="button"
-              onClick={onNextChapter}
-              aria-label="Próximo capítulo"
-              title="Próximo capítulo"
-              className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:bg-bg-subtle hover:text-text"
-            >
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <ActionTooltip label="Próximo capítulo" placement="top">
+              <button
+                type="button"
+                onClick={onNextChapter}
+                aria-label="Próximo capítulo"
+                className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </ActionTooltip>
           )}
         </div>
 
@@ -333,16 +346,17 @@ export function ReaderBottomBar({
             ) : null}
           </span>
           {onOpenGoToPage ? (
-            <button
-              type="button"
-              onClick={onOpenGoToPage}
-              title="Ir para página (G)"
-              className="shrink-0 rounded-[var(--radius-sm)] px-2 py-1 font-medium text-text hover:bg-bg-subtle"
-            >
-              {label}
-            </button>
+            <ActionTooltip label="Ir para página" shortcut="G" placement="top">
+              <button
+                type="button"
+                onClick={onOpenGoToPage}
+                className="shrink-0 rounded-[var(--radius-sm)] px-2 py-1 font-medium tabular-nums text-text transition-colors duration-150 hover:bg-bg-subtle"
+              >
+                {label}
+              </button>
+            </ActionTooltip>
           ) : (
-            <span className="shrink-0 font-medium">{label}</span>
+            <span className="shrink-0 font-medium tabular-nums">{label}</span>
           )}
         </div>
       </div>

@@ -8,6 +8,7 @@ import {
   Redo2,
   Undo2,
 } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { HIGHLIGHT_COLORS } from '@/styles/highlightColors';
 import type { StabilizerLevel } from './strokeSmoothing';
 
@@ -111,73 +112,77 @@ export function DrawingToolbar({
         pos ? '' : 'bottom-16 left-1/2 -translate-x-1/2'
       }`}
     >
-      <button
-        type="button"
-        onPointerDown={handleDragStart}
-        onPointerMove={handleDragMove}
-        onPointerUp={handleDragEnd}
-        onPointerCancel={handleDragEnd}
-        aria-label="Arrastar barra de desenho"
-        title="Arrastar barra"
-        className="touch-target inline-flex cursor-grab items-center justify-center rounded-[var(--radius-sm)] text-text-muted active:cursor-grabbing"
-      >
-        <GripVertical className="h-4 w-4" aria-hidden="true" />
-      </button>
+      <ActionTooltip label="Arrastar barra">
+        <button
+          type="button"
+          onPointerDown={handleDragStart}
+          onPointerMove={handleDragMove}
+          onPointerUp={handleDragEnd}
+          onPointerCancel={handleDragEnd}
+          aria-label="Arrastar barra de desenho"
+          className="touch-target inline-flex cursor-grab items-center justify-center rounded-[var(--radius-sm)] text-text-muted active:cursor-grabbing"
+        >
+          <GripVertical className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
 
-      <button
-        type="button"
-        onClick={() => onToolChange('pen')}
-        aria-label="Caneta"
-        aria-pressed={tool === 'pen'}
-        title="Caneta"
-        className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] ${
-          tool === 'pen' ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
-        }`}
-      >
-        <PenLine className="h-4 w-4" aria-hidden="true" />
-      </button>
+      <ActionTooltip label="Caneta">
+        <button
+          type="button"
+          onClick={() => onToolChange('pen')}
+          aria-label="Caneta"
+          aria-pressed={tool === 'pen'}
+          className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+            tool === 'pen' ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+          }`}
+        >
+          <PenLine className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
 
-      <button
-        type="button"
-        onClick={() => onToolChange('highlighter')}
-        aria-label="Marca-texto"
-        aria-pressed={tool === 'highlighter'}
-        title="Marca-texto"
-        className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] ${
-          tool === 'highlighter' ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
-        }`}
-      >
-        <Highlighter className="h-4 w-4" aria-hidden="true" />
-      </button>
+      <ActionTooltip label="Marca-texto">
+        <button
+          type="button"
+          onClick={() => onToolChange('highlighter')}
+          aria-label="Marca-texto"
+          aria-pressed={tool === 'highlighter'}
+          className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+            tool === 'highlighter' ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+          }`}
+        >
+          <Highlighter className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
 
-      <button
-        type="button"
-        onClick={() => onToolChange('eraser')}
-        aria-label="Borracha"
-        aria-pressed={tool === 'eraser'}
-        title="Borracha"
-        className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] ${
-          tool === 'eraser' ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
-        }`}
-      >
-        <Eraser className="h-4 w-4" aria-hidden="true" />
-      </button>
+      <ActionTooltip label="Borracha">
+        <button
+          type="button"
+          onClick={() => onToolChange('eraser')}
+          aria-label="Borracha"
+          aria-pressed={tool === 'eraser'}
+          className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+            tool === 'eraser' ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+          }`}
+        >
+          <Eraser className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
 
       <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
 
       <div className="flex items-center gap-1" role="group" aria-label="Cor do traço">
         {HIGHLIGHT_COLORS.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            aria-label={`Cor ${c.label}`}
-            title={c.label}
-            onClick={() => onColorChange(c.solid)}
-            className={`h-6 w-6 rounded-[var(--radius-pill)] border border-border ${
-              color === c.solid ? 'ring-2 ring-text ring-offset-1' : ''
-            }`}
-            style={{ backgroundColor: c.solid }}
-          />
+          <ActionTooltip key={c.id} label={`Cor ${c.label}`}>
+            <button
+              type="button"
+              aria-label={`Cor ${c.label}`}
+              onClick={() => onColorChange(c.solid)}
+              className={`h-6 w-6 rounded-[var(--radius-pill)] border border-border ${
+                color === c.solid ? 'ring-2 ring-text ring-offset-1' : ''
+              }`}
+              style={{ backgroundColor: c.solid }}
+            />
+          </ActionTooltip>
         ))}
       </div>
 
@@ -187,77 +192,81 @@ export function DrawingToolbar({
         {WIDTH_PRESETS.map((preset) => {
           const active = Math.abs(widthScale - preset.scale) < 0.05;
           return (
-            <button
-              key={preset.label}
-              type="button"
-              aria-label={`Espessura ${preset.label}`}
-              aria-pressed={active}
-              title={`Espessura ${preset.label}`}
-              onClick={() => onWidthScaleChange(preset.scale)}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] ${
-                active ? 'bg-bg-subtle ring-1 ring-inset ring-accent/50' : 'hover:bg-bg-subtle'
-              }`}
-            >
-              <span
-                className="rounded-full bg-text"
-                style={{ width: `${preset.dotPx}px`, height: `${preset.dotPx}px` }}
-              />
-            </button>
+            <ActionTooltip key={preset.label} label={`Espessura ${preset.label}`}>
+              <button
+                type="button"
+                aria-label={`Espessura ${preset.label}`}
+                aria-pressed={active}
+                onClick={() => onWidthScaleChange(preset.scale)}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+                  active ? 'bg-bg-subtle ring-1 ring-inset ring-accent/50' : 'hover:bg-bg-subtle'
+                }`}
+              >
+                <span
+                  className="rounded-full bg-text"
+                  style={{ width: `${preset.dotPx}px`, height: `${preset.dotPx}px` }}
+                />
+              </button>
+            </ActionTooltip>
           );
         })}
       </div>
 
       <div className="flex items-center gap-0.5" role="group" aria-label="Estabilização do traço">
         {STABILIZER_OPTIONS.map((opt) => (
-          <button
-            key={opt.id}
-            type="button"
-            aria-pressed={stabilizer === opt.id}
-            title={`Estabilizador: ${opt.label}`}
-            onClick={() => onStabilizerChange(opt.id)}
-            className={`rounded-[var(--radius-sm)] px-2 py-1 text-[11px] font-medium ${
-              stabilizer === opt.id
-                ? 'bg-bg-subtle text-accent-text ring-1 ring-inset ring-accent/40'
-                : 'text-text-muted hover:bg-bg-subtle hover:text-text'
-            }`}
-          >
-            {opt.label}
-          </button>
+          <ActionTooltip key={opt.id} label={`Estabilizador ${opt.label}`}>
+            <button
+              type="button"
+              aria-pressed={stabilizer === opt.id}
+              onClick={() => onStabilizerChange(opt.id)}
+              className={`rounded-[var(--radius-sm)] px-2 py-1 text-[11px] font-medium transition-colors duration-150 ${
+                stabilizer === opt.id
+                  ? 'bg-bg-subtle text-accent-text ring-1 ring-inset ring-accent/40'
+                  : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+              }`}
+            >
+              {opt.label}
+            </button>
+          </ActionTooltip>
         ))}
       </div>
 
       <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
 
-      <button
-        type="button"
-        onClick={onUndo}
-        disabled={!canUndo}
-        aria-label="Desfazer traço"
-        title="Desfazer (Ctrl+Z)"
-        className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle disabled:opacity-35"
-      >
-        <Undo2 className="h-4 w-4" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        onClick={onRedo}
-        disabled={!canRedo}
-        aria-label="Refazer traço"
-        title="Refazer (Ctrl+Y)"
-        className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle disabled:opacity-35"
-      >
-        <Redo2 className="h-4 w-4" aria-hidden="true" />
-      </button>
+      <ActionTooltip label="Desfazer" shortcut="Ctrl+Z">
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          aria-label="Desfazer traço"
+          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle disabled:opacity-35"
+        >
+          <Undo2 className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
+      <ActionTooltip label="Refazer" shortcut="Ctrl+Y">
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={!canRedo}
+          aria-label="Refazer traço"
+          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle disabled:opacity-35"
+        >
+          <Redo2 className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </ActionTooltip>
 
-      <button
-        type="button"
-        onClick={onDone}
-        aria-label="Concluir desenho"
-        className="touch-target ml-1 inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-accent-solid px-3 text-xs font-medium text-on-accent"
-      >
-        <Check className="h-4 w-4" aria-hidden="true" />
-        Concluir
-      </button>
+      <ActionTooltip label="Concluir desenho" shortcut="Esc">
+        <button
+          type="button"
+          onClick={onDone}
+          aria-label="Concluir desenho"
+          className="touch-target ml-1 inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-accent-solid px-3 text-xs font-medium text-on-accent"
+        >
+          <Check className="h-4 w-4" aria-hidden="true" />
+          Concluir
+        </button>
+      </ActionTooltip>
     </div>
   );
 }

@@ -14,6 +14,10 @@ import { getDictionary } from '@/i18n';
 import { detectBookPlatform } from '@/services/bookProtocol';
 import { tauriApi } from '@/services/tauriApi';
 import { useAppStore } from '@/state/useAppStore';
+import {
+  isPerfMonitorEnabled,
+  setPerfMonitorEnabled,
+} from '@/components/common/PerfMonitorOverlay';
 import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
 import { ShortcutsModal } from '@/features/reader/ShortcutsModal';
 import { DictionarySettingsSection } from './DictionarySettingsSection';
@@ -56,6 +60,7 @@ export function SettingsScreen() {
   const [pendingRestorePath, setPendingRestorePath] = useState<string | null>(null);
   const [confirmAndroidRestore, setConfirmAndroidRestore] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [perfMonitorOn, setPerfMonitorOn] = useState(() => isPerfMonitorEnabled());
 
   const loadFolders = useCallback(async () => {
     if (!isTauri) return;
@@ -300,6 +305,40 @@ export function SettingsScreen() {
           </div>
         </div>
 
+        <div className="space-y-2 border-t border-border pt-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-text">Páginas carregadas por vez</span>
+            <span className="text-xs text-text-muted">Padrão: 3 · Em página dupla o par completo é sempre mantido.</span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Páginas carregadas por vez"
+            className="inline-flex overflow-hidden rounded-[var(--radius-sm)] border border-border bg-bg"
+          >
+            {([1, 2, 3, 4, 5] as const).map((count, idx) => {
+              const selected = (settings.readerPrefs.pagesLoadedAtOnce ?? 3) === count;
+              return (
+                <button
+                  key={count}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => void updateReaderPrefs({ pagesLoadedAtOnce: count })}
+                  className={`touch-target min-w-[44px] px-3 text-sm font-medium tabular-nums transition-colors duration-150 ${
+                    idx > 0 ? 'border-l border-border' : ''
+                  } ${
+                    selected
+                      ? 'bg-accent-solid text-on-accent'
+                      : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+                  }`}
+                >
+                  {count}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex flex-wrap gap-6 pt-1">
           <label className="touch-target flex cursor-pointer items-center gap-2 text-sm">
             <input
@@ -534,18 +573,34 @@ export function SettingsScreen() {
         )}
 
         {lastExport && (
-          <p className="text-xs text-success">
-            Último backup exportado ({formatBytes(lastExport.sizeBytes)}): {lastExport.booksCount}{' '}
-            obra(s), {lastExport.annotationsCount} anotação(ões), {lastExport.coversCount} capa(s)
-            {lastExport.includesBookFiles
-              ? ` e ${lastExport.includedBooksCount} arquivo(s) de obra`
-              : ' (sem arquivos das obras)'}{' '}
-            em <code className="break-all">{lastExport.outputPath}</code>.
-          </p>
+          <div className="space-y-1 text-xs">
+            <p className="text-success">
+              Último backup exportado ({formatBytes(lastExport.sizeBytes)}): {lastExport.booksCount}{' '}
+              obra(s), {lastExport.annotationsCount} anotação(ões), {lastExport.coversCount} capa(s)
+              {lastExport.includesBookFiles
+                ? ` e ${lastExport.includedBooksCount} arquivo(s) de obra`
+                : ' (sem arquivos das obras)'}{' '}
+              em <code className="break-all">{lastExport.outputPath}</code>.
+            </p>
+            {lastExport.failedBooks && lastExport.failedBooks.length > 0 && (
+              <div role="alert" className="rounded-[var(--radius-sm)] border border-warning bg-bg p-2.5 text-warning">
+                <p className="font-medium">
+                  {lastExport.failedBooks.length} arquivo(s) não foram incluídos por erro de leitura ou por estarem vazios:
+                </p>
+                <ul className="mt-1 list-disc pl-4">
+                  {lastExport.failedBooks.slice(0, 8).map((w) => (
+                    <li key={`${w.bookId}-${w.fileName}`}>
+                      <span className="font-medium">{w.fileName}:</span> {w.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
         )}
 
         {lastRestore && (
-          <div className="space-y-1 text-xs text-success">
+          <div className="space-y-1.5 text-xs text-success">
             <p>
               Restauração concluída (esquema v{lastRestore.schemaVersion}): {lastRestore.booksCount}{' '}
               obra(s), {lastRestore.annotationsCount} anotação(ões), {lastRestore.coversRestored}{' '}
@@ -558,6 +613,20 @@ export function SettingsScreen() {
                 : ''}
               .
             </p>
+            {lastRestore.warnings && lastRestore.warnings.length > 0 && (
+              <div role="alert" className="rounded-[var(--radius-sm)] border border-danger bg-bg p-2.5 text-danger">
+                <p className="font-medium">
+                  {lastRestore.skippedCorruptFiles ?? lastRestore.warnings.length} arquivo(s) vazios ou corrompidos foram ignorados (nenhum arquivo válido foi substituído):
+                </p>
+                <ul className="mt-1 list-disc pl-4">
+                  {lastRestore.warnings.slice(0, 8).map((w) => (
+                    <li key={`${w.bookId}-${w.fileName}`}>
+                      <span className="font-medium">{w.fileName}:</span> {w.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {lastRestore.missingBooksCount > 0 && (
               <p className="font-medium text-warning">
                 {lastRestore.missingBooksCount} arquivo(s) não foram encontrados neste dispositivo —
@@ -574,9 +643,22 @@ export function SettingsScreen() {
       <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-6">
         <h2 className="text-base font-semibold">Sobre e Diagnóstico</h2>
         <p className="text-sm text-text-muted">
-          Leitor v0.4.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
+          Leitor v0.5.0 · 100% offline, sem conta e não destrutivo (seus arquivos originais nunca
           são alterados). Licenças permissivas (zero AGPL). Distribuição via GitHub Releases.
         </p>
+        <label className="touch-target flex cursor-pointer items-center gap-2 pt-1 text-sm">
+          <input
+            type="checkbox"
+            checked={perfMonitorOn}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setPerfMonitorOn(next);
+              setPerfMonitorEnabled(next);
+            }}
+            className="h-4 w-4 accent-[var(--accent-solid)]"
+          />
+          Monitor de desempenho (FPS, tempo de abertura e memória)
+        </label>
         <div className="flex flex-wrap gap-2 pt-2">
           <button
             type="button"

@@ -16,6 +16,7 @@ const debounce = (f, wait, immediate) => {
 
 const lerp = (min, max, x) => x * (max - min) + min
 const easeOutQuad = x => 1 - (1 - x) * (1 - x)
+const easeOutCubic = x => 1 - Math.pow(1 - x, 3)
 const animate = (a, b, duration, ease, render) => new Promise(resolve => {
     let start
     const step = now => {
@@ -823,25 +824,40 @@ export class Paginator extends HTMLElement {
     #onTouchStart(e) {
         const touch = e.changedTouches[0]
         this.#touchState = {
-            x: touch?.screenX, y: touch?.screenY,
+            startX: touch?.screenX ?? 0,
+            startY: touch?.screenY ?? 0,
+            x: touch?.screenX ?? 0,
+            y: touch?.screenY ?? 0,
             t: e.timeStamp,
-            vx: 0, xy: 0,
+            vx: 0,
+            vy: 0,
+            moved: false,
+            pinched: false,
         }
     }
     #onTouchMove(e) {
         const state = this.#touchState
-        if (state.pinched) return
-        state.pinched = globalThis.visualViewport.scale > 1
+        if (!state || state.pinched) return
+        const scale = globalThis.visualViewport?.scale ?? 1
+        state.pinched = scale > 1.01
         if (this.scrolled || state.pinched) return
         if (e.touches.length > 1) {
             if (this.#touchScrolled) e.preventDefault()
             return
         }
-        e.preventDefault()
         const touch = e.changedTouches[0]
+        if (!touch) return
         const x = touch.screenX, y = touch.screenY
+        if (!state.moved) {
+            const totalDx = x - state.startX
+            const totalDy = y - state.startY
+            if (Math.hypot(totalDx, totalDy) < 10) return
+            if (!this.#vertical && Math.abs(totalDy) > Math.abs(totalDx) * 1.15) return
+            state.moved = true
+        }
+        e.preventDefault()
         const dx = state.x - x, dy = state.y - y
-        const dt = e.timeStamp - state.t
+        const dt = Math.max(1, e.timeStamp - state.t)
         state.x = x
         state.y = y
         state.t = e.timeStamp
@@ -851,15 +867,16 @@ export class Paginator extends HTMLElement {
         this.scrollBy(dx, dy)
     }
     #onTouchEnd() {
+        const didScroll = this.#touchScrolled
+        const state = this.#touchState
         this.#touchScrolled = false
-        if (this.scrolled) return
+        // Toque parado nunca deve disparar snap() nem evento relocate espúrio (Itens 13 e 14)!
+        if (this.scrolled || !didScroll || !state) return
 
-        // XXX: Firefox seems to report scale as 1... sometimes...?
-        // at this point I'm basically throwing `requestAnimationFrame` at
-        // anything that doesn't work
         requestAnimationFrame(() => {
-            if (globalThis.visualViewport.scale === 1)
-                this.snap(this.#touchState.vx, this.#touchState.vy)
+            const scale = globalThis.visualViewport?.scale ?? 1
+            if (scale <= 1.01)
+                this.snap(state.vx, state.vy)
         })
     }
     // allows one to process rects as if they were LTR and horizontal
@@ -899,7 +916,7 @@ export class Paginator extends HTMLElement {
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
         if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, 300, easeOutQuad,
+            element[scrollProp], offset, 380, easeOutCubic,
             x => element[scrollProp] = x,
         ).then(() => {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
@@ -959,12 +976,18 @@ export class Paginator extends HTMLElement {
 
         const index = this.#index
         const detail = { reason, range, index }
-        if (this.scrolled) detail.fraction = this.start / this.viewSize
+        if (this.scrolled) {
+            const maxScroll = Math.max(0, this.viewSize - this.size)
+            detail.fraction = maxScroll > 0 ? Math.min(1, Math.max(0, this.start / maxScroll)) : 1
+        }
         else if (this.pages > 0) {
             const { page, pages } = this
             this.#header.style.visibility = page > 1 ? 'visible' : 'hidden'
-            detail.fraction = (page - 1) / (pages - 2)
-            detail.size = 1 / (pages - 2)
+            const textPages = Math.max(1, pages - 2)
+            const currentInSection = Math.max(1, Math.min(textPages, page))
+            detail.sectionPages = { current: currentInSection, total: textPages }
+            detail.fraction = textPages === 1 ? 1 : (currentInSection - 1) / (textPages - 1)
+            detail.size = 1 / textPages
         }
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }

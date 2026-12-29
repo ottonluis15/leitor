@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { detectBookPlatform } from '@/services/bookProtocol';
 import { detectBookDictionaryPair, extractLookupWord } from '@/services/dictionaryLanguage';
 import { tauriApi } from '@/services/tauriApi';
@@ -40,9 +40,15 @@ import {
   resolveAndroidTargetBrightness,
 } from './visualComfort';
 import { toggleAppFullscreen } from './readerShortcuts';
-import { ReflowEngine } from './engines/ReflowEngine';
-import { PdfEngine } from './engines/PdfEngine';
-import { ComicEngine } from './engines/ComicEngine';
+const ReflowEngine = lazy(() =>
+  import('./engines/ReflowEngine').then((m) => ({ default: m.ReflowEngine })),
+);
+const PdfEngine = lazy(() =>
+  import('./engines/PdfEngine').then((m) => ({ default: m.PdfEngine })),
+);
+const ComicEngine = lazy(() =>
+  import('./engines/ComicEngine').then((m) => ({ default: m.ComicEngine })),
+);
 import type {
   AnnotationItem,
   BookItem,
@@ -792,6 +798,17 @@ export function ReaderScreen() {
     return () => window.removeEventListener('keydown', handleReaderKeyDown);
   }, [handleReaderKeyDown]);
 
+  // PC: evita que Ctrl+rolagem aplique zoom nativo na interface inteira (Item 9).
+  useEffect(() => {
+    const onGlobalWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('wheel', onGlobalWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onGlobalWheel);
+  }, []);
+
   const drawConfig = useMemo(
     () => ({
       active: drawMode,
@@ -884,75 +901,86 @@ export function ReaderScreen() {
         onAnnotationClick={handleOpenAnnotation}
       >
         <main className="relative min-h-0 flex-1 overflow-hidden">
-          {book.layoutType === 'reflowable' && (
-            <ReflowEngine
-              ref={engineRef}
-              book={book}
-              palette={activePalette}
-              prefs={settings.readerPrefs}
-              flowMode={effectiveFlow}
-              doublePage={Boolean(perBookPrefs.doublePage) && (viewport.isLandscape || viewport.isDesktop)}
-              initialLocator={readerInitialLocator}
-              initialPercentage={initialPct}
-              tempOverlayColor={comfort.tempOverlayColor}
-              isOledTheme={settings.themeId === 'oled'}
-              annotations={annotations}
-              onLocationChange={setLocation}
-              onTocLoaded={setToc}
-              onCenterTap={() => setHudVisible((v) => !v)}
-              onSideTap={handleSideTap}
-              onTextSelected={handleTextSelected}
-              onAnnotationClick={handleOpenAnnotation}
-              onKeyDown={handleReaderKeyDown}
-              onDoubleTapZoom={() => handleAdjustZoom(settings.readerPrefs.fontSizePx >= 24 ? 'reset' : 1)}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center bg-bg text-sm text-text-muted">
+                Preparando motor de leitura...
+              </div>
+            }
+          >
+            {book.layoutType === 'reflowable' && (
+              <ReflowEngine
+                ref={engineRef}
+                book={book}
+                palette={activePalette}
+                prefs={settings.readerPrefs}
+                flowMode={effectiveFlow}
+                doublePage={Boolean(perBookPrefs.doublePage) && (viewport.isLandscape || viewport.isDesktop)}
+                initialLocator={readerInitialLocator}
+                initialPercentage={initialPct}
+                tempOverlayColor={comfort.tempOverlayColor}
+                isOledTheme={settings.themeId === 'oled'}
+                annotations={annotations}
+                onLocationChange={setLocation}
+                onTocLoaded={setToc}
+                onCenterTap={() => setHudVisible((v) => !v)}
+                onSideTap={handleSideTap}
+                onTextSelected={handleTextSelected}
+                onAnnotationClick={handleOpenAnnotation}
+                onKeyDown={handleReaderKeyDown}
+                onDoubleTapZoom={() => handleAdjustZoom(settings.readerPrefs.fontSizePx >= 24 ? 'reset' : 1)}
+                onWheelZoom={(dir) => handleAdjustZoom(dir)}
+              />
+            )}
 
-          {book.layoutType === 'fixed' && (
-            <PdfEngine
-              ref={engineRef}
-              book={book}
-              flowMode={effectiveFlow}
-              pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
-              fitMode={perBookPrefs.fitMode ?? 'width'}
-              zoom={perBookPrefs.zoom ?? 1}
-              doublePage={Boolean(perBookPrefs.doublePage)}
-              isTouchLandscape={viewport.isTouchLandscape}
-              initialLocator={readerInitialLocator}
-              disableTapZones={drawMode}
-              tempOverlayColor={comfort.tempOverlayColor}
-              isOledTheme={settings.themeId === 'oled'}
-              onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
-              onLocationChange={setLocation}
-              onTocLoaded={setToc}
-              onThumbnailsLoaded={setThumbnails}
-              onTextSelected={handleTextSelected}
-              onCenterTap={() => setHudVisible((v) => !v)}
-              onSideTap={handleSideTap}
-            />
-          )}
+            {book.layoutType === 'fixed' && (
+              <PdfEngine
+                ref={engineRef}
+                book={book}
+                flowMode={effectiveFlow}
+                pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
+                fitMode={perBookPrefs.fitMode ?? 'height'}
+                zoom={perBookPrefs.zoom ?? 1}
+                doublePage={Boolean(perBookPrefs.doublePage)}
+                isTouchLandscape={viewport.isTouchLandscape}
+                pagesLoadedAtOnce={settings.readerPrefs.pagesLoadedAtOnce ?? 3}
+                initialLocator={readerInitialLocator}
+                disableTapZones={drawMode}
+                tempOverlayColor={comfort.tempOverlayColor}
+                isOledTheme={settings.themeId === 'oled'}
+                onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
+                onLocationChange={setLocation}
+                onTocLoaded={setToc}
+                onThumbnailsLoaded={setThumbnails}
+                onTextSelected={handleTextSelected}
+                onCenterTap={() => setHudVisible((v) => !v)}
+                onSideTap={handleSideTap}
+              />
+            )}
 
-          {book.layoutType === 'comic' && (
-            <ComicEngine
-              ref={engineRef}
-              book={book}
-              flowMode={effectiveFlow}
-              pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
-              rtl={Boolean(perBookPrefs.rtl)}
-              doublePage={Boolean(perBookPrefs.doublePage)}
-              fitMode={perBookPrefs.fitMode ?? (viewport.isTouchLandscape ? 'width' : 'height')}
-              zoom={perBookPrefs.zoom ?? 1}
-              initialLocator={readerInitialLocator}
-              disableTapZones={drawMode}
-              tempOverlayColor={comfort.tempOverlayColor}
-              isOledTheme={settings.themeId === 'oled'}
-              onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
-              onLocationChange={setLocation}
-              onThumbnailsLoaded={setThumbnails}
-              onCenterTap={() => setHudVisible((v) => !v)}
-              onSideTap={handleSideTap}
-            />
-          )}
+            {book.layoutType === 'comic' && (
+              <ComicEngine
+                ref={engineRef}
+                book={book}
+                flowMode={effectiveFlow}
+                pageTurnAnimation={settings.readerPrefs.pageTurnAnimation}
+                rtl={Boolean(perBookPrefs.rtl)}
+                doublePage={Boolean(perBookPrefs.doublePage)}
+                fitMode={perBookPrefs.fitMode ?? 'height'}
+                zoom={perBookPrefs.zoom ?? 1}
+                pagesLoadedAtOnce={settings.readerPrefs.pagesLoadedAtOnce ?? 3}
+                initialLocator={readerInitialLocator}
+                disableTapZones={drawMode}
+                tempOverlayColor={comfort.tempOverlayColor}
+                isOledTheme={settings.themeId === 'oled'}
+                onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
+                onLocationChange={setLocation}
+                onThumbnailsLoaded={setThumbnails}
+                onCenterTap={() => setHudVisible((v) => !v)}
+                onSideTap={handleSideTap}
+              />
+            )}
+          </Suspense>
 
           {/* Pílula flutuante do modo Page Flip (espiar sem alterar o progresso salvo) */}
           {peekAnchor && (

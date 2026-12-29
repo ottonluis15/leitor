@@ -173,14 +173,12 @@ export function computeComicImageDimensions(
     };
   }
 
-  // fitMode === 'height': contém a página inteira na altura (e não extrapola a largura em zoom 1x)
-  let h = Math.max(1, Math.round(stageH * safeZoom));
-  let w = Math.max(1, Math.round(h * aspect));
-  if (safeZoom <= 1.001 && w > availW) {
-    w = availW;
-    h = Math.max(1, Math.round(w / Math.max(aspect, 0.1)));
-  }
-  return { width: w, height: h };
+  // fitMode === 'height' (padrão 100% = página inteira ajustada à tela sem corte em qualquer proporção)
+  const baseScale = Math.min(availW / natW, stageH / natH);
+  return {
+    width: Math.max(1, Math.round(natW * baseScale * safeZoom)),
+    height: Math.max(1, Math.round(natH * baseScale * safeZoom)),
+  };
 }
 
 /**
@@ -200,41 +198,186 @@ export function flattenToc(items: TocItem[]): TocItem[] {
   return out;
 }
 
+interface FlatTocWithDepth {
+  item: TocItem;
+  depth: number;
+}
+
+function flattenTocWithDepth(items: TocItem[], depth = 0): FlatTocWithDepth[] {
+  const out: FlatTocWithDepth[] = [];
+  for (const item of items) {
+    out.push({ item, depth });
+    if (item.subitems && item.subitems.length > 0) {
+      out.push(...flattenTocWithDepth(item.subitems, depth + 1));
+    }
+  }
+  return out;
+}
+
 /**
- * Resolve o capítulo atual e seu progresso percentual interno com base na página atual.
+ * Calcula a página final de um nó do TOC respeitando a hierarquia:
+ * - Para o item folha/ativo no rodapé (`useNextAny = true`): termina na página anterior ao próximo nó.
+ * - Para um nó pai na árvore (`useNextAny = false`): termina antes do próximo irmão/tio (depth <= atual),
+ *   sem ser truncado pelo seu próprio 1º subcapítulo.
+ */
+export function computeTocItemEndPage(
+  toc: TocItem[],
+  targetItem: TocItem,
+  totalPages: number,
+  useNextAny = false,
+): number {
+  const flat = flattenTocWithDepth(toc).filter(
+    (entry): entry is FlatTocWithDepth & { item: TocItem & { pageNumber: number } } =>
+      typeof entry.item.pageNumber === 'number' &&
+      Number.isFinite(entry.item.pageNumber) &&
+      entry.item.pageNumber > 0,
+  );
+  const idx = flat.findIndex(
+    (e) => e.item.href === targetItem.href && e.item.pageNumber === targetItem.pageNumber,
+  );
+  if (idx < 0 || totalPages <= 0) return Math.max(1, totalPages);
+  const current = flat[idx]!;
+  for (let i = idx + 1; i < flat.length; i += 1) {
+    const candidate = flat[i]!;
+    if (useNextAny || candidate.depth <= current.depth) {
+      return Math.max(current.item.pageNumber, candidate.item.pageNumber - 1);
+    }
+  }
+  return Math.max(current.item.pageNumber, totalPages);
+}
+
+/**
+ * Resolve o capítulo atual e seu progresso percentual interno real com base na página atual
+ * (suportando hierarquia e offset vertical `intraPageRatio` no modo contínuo — Item 16).
  */
 export function computeChapterProgressByPage(
   toc: TocItem[],
   currentPage: number,
   totalPages: number,
+  intraPageRatio?: number,
 ): { item: TocItem | null; progress: number; prev: TocItem | null; next: TocItem | null } {
-  const flat = flattenToc(toc).filter(
-    (item): item is TocItem & { pageNumber: number } =>
-      typeof item.pageNumber === 'number' && Number.isFinite(item.pageNumber) && item.pageNumber > 0,
+  const flatEntries = flattenTocWithDepth(toc).filter(
+    (entry): entry is FlatTocWithDepth & { item: TocItem & { pageNumber: number } } =>
+      typeof entry.item.pageNumber === 'number' &&
+      Number.isFinite(entry.item.pageNumber) &&
+      entry.item.pageNumber > 0,
   );
-  if (flat.length === 0 || totalPages <= 0) {
+  if (flatEntries.length === 0 || totalPages <= 0) {
     return { item: null, progress: 0, prev: null, next: null };
   }
 
   let activeIdx = -1;
-  for (let i = 0; i < flat.length; i += 1) {
-    if (flat[i]!.pageNumber <= currentPage) activeIdx = i;
+  for (let i = 0; i < flatEntries.length; i += 1) {
+    if (flatEntries[i]!.item.pageNumber <= currentPage) activeIdx = i;
     else break;
   }
 
   if (activeIdx < 0) {
-    return { item: null, progress: 0, prev: null, next: flat[0] ?? null };
+    return { item: null, progress: 0, prev: null, next: flatEntries[0]?.item ?? null };
   }
 
-  const active = flat[activeIdx]!;
-  const next = activeIdx + 1 < flat.length ? flat[activeIdx + 1]! : null;
-  const prev = activeIdx - 1 >= 0 ? flat[activeIdx - 1]! : null;
-  const endPage = next ? Math.max(active.pageNumber, next.pageNumber - 1) : totalPages;
-  const span = Math.max(1, endPage - active.pageNumber + 1);
-  const elapsed = Math.max(1, Math.min(span, currentPage - active.pageNumber + 1));
-  const progress = Math.round((elapsed / span) * 100);
+  const active = flatEntries[activeIdx]!;
+  const next = activeIdx + 1 < flatEntries.length ? flatEntries[activeIdx + 1]!.item : null;
+  const prev = activeIdx - 1 >= 0 ? flatEntries[activeIdx - 1]!.item : null;
+  // Se o próximo nó tem a mesma página inicial ou pertence a outro capítulo, usa intervalo real até ele.
+  const endPage = next
+    ? Math.max(active.item.pageNumber, next.pageNumber - 1)
+    : Math.max(active.item.pageNumber, totalPages);
+  const span = Math.max(1, endPage - active.item.pageNumber + 1);
+  const clampedPageOffset = Math.max(0, Math.min(span - 1, currentPage - active.item.pageNumber));
+  const rawProgress =
+    typeof intraPageRatio === 'number' && Number.isFinite(intraPageRatio)
+      ? ((clampedPageOffset + Math.max(0, Math.min(1, intraPageRatio))) / span) * 100
+      : ((clampedPageOffset + 1) / span) * 100;
+  const progress = Math.max(0, Math.min(100, Math.round(rawProgress)));
 
-  return { item: active, progress, prev, next };
+  return { item: active.item, progress, prev, next };
+}
+
+export interface ReflowChapterProgressInput {
+  bookFraction: number;
+  sectionFraction?: number | null;
+  sectionPages?: { current: number; total: number } | null;
+  sectionIndex?: number | null;
+  chapterStartFraction?: number | null;
+  chapterEndFraction?: number | null;
+  chapterStartSection?: number | null;
+  chapterEndSection?: number | null;
+  sectionFractions?: number[] | null;
+}
+
+/**
+ * Calcula a porcentagem real dentro do capítulo atual para formatos refluíveis
+ * (EPUB, MOBI6, AZW3, FB2 e TXT — Item 16), cobrindo:
+ *  1) múltiplos capítulos dentro de 1 seção (ex.: MOBI6 com âncoras #filepos)
+ *  2) capítulos multi-seção usando os pesos reais de `sectionFractions`
+ *  3) 1 capítulo = 1 seção usando `sectionPages` ou `sectionFraction`
+ */
+export function computeReflowChapterProgress({
+  bookFraction,
+  sectionFraction,
+  sectionPages,
+  sectionIndex,
+  chapterStartFraction,
+  chapterEndFraction,
+  chapterStartSection,
+  chapterEndSection,
+  sectionFractions,
+}: ReflowChapterProgressInput): number | null {
+  const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
+
+  // Caso 1: limites de fração no livro explícitos (ex.: âncoras dentro da mesma seção ou mapeadas do TOC).
+  if (
+    typeof chapterStartFraction === 'number' &&
+    typeof chapterEndFraction === 'number' &&
+    Number.isFinite(chapterStartFraction) &&
+    Number.isFinite(chapterEndFraction) &&
+    chapterEndFraction > chapterStartFraction + 1e-5
+  ) {
+    const ratio = (bookFraction - chapterStartFraction) / (chapterEndFraction - chapterStartFraction);
+    return clampPct(ratio * 100);
+  }
+
+  // Caso 2: capítulo abrange múltiplas seções com pesos conhecidos.
+  if (
+    Array.isArray(sectionFractions) &&
+    typeof chapterStartSection === 'number' &&
+    typeof chapterEndSection === 'number' &&
+    chapterEndSection > chapterStartSection &&
+    chapterStartSection >= 0 &&
+    chapterEndSection + 1 < sectionFractions.length
+  ) {
+    const startFrac = sectionFractions[chapterStartSection]!;
+    const endFrac = sectionFractions[chapterEndSection + 1]!;
+    if (endFrac > startFrac + 1e-5) {
+      return clampPct(((bookFraction - startFrac) / (endFrac - startFrac)) * 100);
+    }
+  }
+
+  // Caso 3: 1 capítulo = 1 seção (usa contagem de páginas da seção quando disponível).
+  if (sectionPages && sectionPages.total > 0) {
+    const cur = Math.max(1, Math.min(sectionPages.total, sectionPages.current));
+    return clampPct((cur / sectionPages.total) * 100);
+  }
+
+  if (typeof sectionFraction === 'number' && Number.isFinite(sectionFraction)) {
+    return clampPct(sectionFraction * 100);
+  }
+
+  // Fallback seguro caso o motor ainda não tenha informado fração da seção.
+  if (typeof sectionIndex === 'number' && Array.isArray(sectionFractions)) {
+    const sStart = sectionFractions[sectionIndex];
+    const sEnd = sectionFractions[sectionIndex + 1];
+    if (
+      typeof sStart === 'number' &&
+      typeof sEnd === 'number' &&
+      sEnd > sStart + 1e-5
+    ) {
+      return clampPct(((bookFraction - sStart) / (sEnd - sStart)) * 100);
+    }
+  }
+
+  return null;
 }
 
 /**

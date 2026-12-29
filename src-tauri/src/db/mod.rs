@@ -344,7 +344,14 @@ impl Database {
             let exists = if is_saf {
                 #[cfg(target_os = "android")]
                 {
-                    crate::fs_platform::open_source_file(app, &source_uri).is_ok()
+                    use std::io::{Seek, SeekFrom};
+                    crate::fs_platform::open_source_file(app, &source_uri)
+                        .and_then(|mut f| {
+                            f.seek(SeekFrom::End(0))
+                                .map(|n| n > 0)
+                                .map_err(crate::fs_platform::StorageError::Io)
+                        })
+                        .unwrap_or(false)
                 }
                 #[cfg(not(target_os = "android"))]
                 {
@@ -354,7 +361,9 @@ impl Database {
             } else if source_uri.starts_with("file://") {
                 false
             } else {
-                Path::new(&source_uri).exists()
+                std::fs::metadata(&source_uri)
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false)
             };
 
             let next_status = if exists { "available" } else { "missing" };

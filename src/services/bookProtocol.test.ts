@@ -1,5 +1,6 @@
 import {
   buildComicPageUrl,
+  buildComicThumbUrl,
   buildCoverUrl,
   buildEpubEntryUrl,
   buildRawBookUrl,
@@ -24,6 +25,7 @@ describe('bookProtocol', () => {
       'http://book.localhost/epub/abc-123/OEBPS/Cap%C3%ADtulo%201.xhtml',
     );
     expect(buildComicPageUrl('abc-123', 7, 'ios')).toBe('book://localhost/page/abc-123/7');
+    expect(buildComicThumbUrl('abc-123', 7, 'android')).toBe('http://book.localhost/thumb/abc-123/7');
     expect(buildCoverUrl('abc-123', 'thumb', 'windows')).toBe(
       'http://book.localhost/cover/abc-123/thumb',
     );

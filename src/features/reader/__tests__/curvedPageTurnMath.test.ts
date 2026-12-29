@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeCurvedPageTurnFrame,
+  computeDoublePageTurnFrame,
   shouldCommitPageTurn,
 } from '../curvedPageTurnMath';
 
@@ -38,5 +39,26 @@ describe('curvedPageTurnMath (Item 17)', () => {
     expect(shouldCommitPageTurn(0.35, 0.05, false)).toBe(true);
     expect(shouldCommitPageTurn(0.12, 0.65, false)).toBe(true);
     expect(shouldCommitPageTurn(0.95, 2.0, true)).toBe(false);
+  });
+
+  it('calcula giro de livro real em página dupla pela lombada central (LTR e RTL)', () => {
+    const ltrNext = computeDoublePageTurnFrame(0.5, 'next', false);
+    expect(ltrNext.originHalf).toBe('right');
+    expect(ltrNext.signedAngleDeg).toBe(-90);
+
+    const ltrPrev = computeDoublePageTurnFrame(0.75, 'prev', false);
+    expect(ltrPrev.originHalf).toBe('left');
+    expect(ltrPrev.isBackFace).toBe(true);
+    expect(ltrPrev.signedAngleDeg).toBe(135);
+
+    const rtlNext = computeDoublePageTurnFrame(0.25, 'next', true);
+    expect(rtlNext.originHalf).toBe('left');
+    expect(rtlNext.signedAngleDeg).toBe(45);
+    expect(rtlNext.isBackFace).toBe(false);
+
+    const rtlPrev = computeDoublePageTurnFrame(0.75, 'prev', true);
+    expect(rtlPrev.originHalf).toBe('right');
+    expect(rtlPrev.signedAngleDeg).toBe(-135);
+    expect(rtlPrev.isBackFace).toBe(true);
   });
 });

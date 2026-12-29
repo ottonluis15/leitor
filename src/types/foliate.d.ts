@@ -79,6 +79,10 @@ declare module '@foliate/overlayer.js' {
 declare module '@foliate/view.js' {
   export interface FoliateRelocateDetail {
     fraction?: number;
+    sectionFraction?: number;
+    sectionPages?: { current: number; total: number } | null;
+    sectionIndex?: number;
+    section?: { current: number; total: number };
     cfi?: string;
     tocItem?: { label?: string; href?: string };
     pageItem?: { label?: string };
@@ -107,6 +111,11 @@ declare module '@foliate/view.js' {
     isFixedLayout: boolean;
     open(book: unknown): Promise<void>;
     init(options?: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
+    resolveNavigation?: (target: string | number) => {
+      index: number;
+      anchor?: (doc: Document) => Range | Element | null;
+    } | null;
+    getSectionFractions?: () => number[];
     goTo(target: string | number | { index: number }): Promise<void>;
     goToFraction(frac: number): Promise<void>;
     next(distance?: number): Promise<void>;

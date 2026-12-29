@@ -171,3 +171,19 @@
   - `cargo clippy --all-targets -- -D warnings`: **exit 0** (0 avisos)
   - `cargo build`: **exit 0**
 - **Não testado localmente (exige APK / dispositivo Android físico):** `OnBackPressedCallback`, `ActionMode` (`onActionModeStarted`), leitura/restauração real de `SCREEN_BRIGHTNESS`, fluidez da pinça GPU em hardware e rotação paisagem real com MOBI.
+
+## Release v0.5.0 (2026-12-29)
+- **Item 1 (Backup/restauração sem 0 bytes):** staging + validação de tamanho (`> 0`) e hash BLAKE3 (rápido e completo) na exportação e restauração (`backup/mod.rs`), substituição atômica sem sobrescrever arquivos válidos por corrompidos, `flush`/`sync_all` + checagem de bytes no Android SAF (`commands/backup.rs`), `reconcile_local_file_availability` exigindo `> 0` bytes (`db/mod.rs`), cabeçalho `X-Leitor-File-Size` + retorno `422` em `protocol.rs`, `resolvePdfByteLength` com fallback `Range: bytes=0-0` (`pdfLoaderUtils.ts`), avisos na UI (`SettingsScreen.tsx`) e 3 novos testes Rust cobrindo todos os 9 formatos e proteção contra 0 bytes.
+- **Item 2 (Desempenho Android — números locais antes/depois):**
+  - Bundle inicial (`index-*.js`): **650,39 kB** (gzip **186,06 kB**) → **230,86 kB** (gzip **72,42 kB**) (**−64,5% raw / −61,1% gzip**).
+  - Motores isolados via `React.lazy`: `ComicEngine` (12,26 kB), `ReflowEngine` (39,27 kB), `PdfEngine` (26,13 kB) + `pdfjs-dist` carregado sob demanda.
+  - Rota `book://thumb/{id}/{page}` (240×360 JPEG em cache LRU) + `spawn_blocking` no protocolo `book://`.
+  - PDF com teto de megapixels (4 MP touch / 8 MP desktop), liberação explícita de canvases (`width = 0; height = 0` + `page.cleanup()`) no LRU/contínuo, `canvas.toBlob` assíncrono e fila serializada de miniaturas.
+  - Aba Páginas virtualizada com `@tanstack/react-virtual` (sem limite de 300 páginas).
+  - Monitor de desempenho opcional em Ajustes → Sobre e Diagnóstico (`PerfMonitorOverlay.tsx`) para coleta real no Samsung Galaxy Tab A11+ em release.
+- **Itens 3, 4, 5, 6 e 7 (Virar páginas):** commit atômico quando pronto em `PdfEngine` e `ComicEngine`, preferência `pagesLoadedAtOnce` (1–5, padrão 3, preservando par completo em página dupla), animação de livro real girando pela lombada central (LTR/RTL, frente/verso), isolamento de páginas horizontais (`spreadLayout.ts`) e arraste em HQ sem conflitar com zoom (inclusive com animação desativada).
+- **Itens 8, 9, 10 e 11 (Zoom e toque):** padrão 100% = página inteira (`fitMode: 'height'`), `Ctrl+rolagem` centrado no cursor no PC sem ampliar a UI, pinça contínua medida em `contentRef` mantendo `transform` GPU até `useLayoutEffect` (zero salto ao soltar) e atraso cancelável no toque simples touch/pen (toque duplo nunca pisca a barra).
+- **Itens 12, 13 e 14 (MOBI/AZW3):** `paginator.js` corrigido para não chamar `snap()` em toque parado (elimina `relocate` falso que bloqueava cliques) + deadzone de 10 px, `ReflowEngine` com captura direta no `touchend` + margens fora do iframe + animação direcional leve com sombra (inclusive entre capítulos).
+- **Itens 15 e 16 (Tooltips e progresso do capítulo):** `ActionTooltip.tsx` abaixo dos botões no PC (`"Nome (Atalho)"`, apenas mouse/teclado), `computeReflowChapterProgress` cobrindo MOBI6/multi-seção/seção única e `computeTocItemEndPage` + `intraPageRatio` em PDF.
+- **Versão e documentação:** `package.json`, `package-lock.json` (`+2/-2`), `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json` (`versionCode: 5000`), `SettingsScreen.tsx`, `README.md`, `CHANGELOG.md` e `PROGRESSO.md`.
+- **Verificação:** `cargo test --lib` **60/60**, `cargo clippy --all-targets -- -D warnings` **exit 0**, `cargo build` **exit 0**, `tsc --noEmit` **exit 0**, `eslint .` **exit 0** (0 erros), `vitest run` **26/26 arquivos (72/72 testes)** e `vite build` **exit 0**.

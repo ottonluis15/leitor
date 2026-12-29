@@ -10,10 +10,22 @@ import {
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import {
   computeCurvedPageTurnFrame,
+  computeDoublePageTurnFrame,
   DEFAULT_CURVED_STRIP_COUNT,
   easeOutCubic,
   shouldCommitPageTurn,
 } from './curvedPageTurnMath';
+
+export interface DoublePageTurnPayload {
+  /** Página fixa exibida na metade esquerda durante o giro. */
+  staticLeft: ReactNode;
+  /** Página fixa exibida na metade direita durante o giro. */
+  staticRight: ReactNode;
+  /** Frente da folha que se levanta da lombada central (0°–90°). */
+  frontFace: ReactNode;
+  /** Verso da folha revelado após cruzar a lombada central (90°–180°). */
+  backFace: ReactNode;
+}
 
 export interface CurvedPageTurnProps {
   pageKey: string | number;
@@ -21,11 +33,16 @@ export interface CurvedPageTurnProps {
   enabled: boolean;
   children: ReactNode;
   previousContent?: ReactNode;
-  /** Imagem raster opcional da folha (ex.: dataURL/blob/canvas) para curvatura real 60 fps em 14 faixas */
+  /** Imagem raster opcional da folha para curvatura em faixas (modo página simples). */
   leafImageSrc?: string | null;
   prevLeafImageSrc?: string | null;
   backFaceImageSrc?: string | null;
-  /** Quando definido (0..1), renderiza exatamente este quadro (usado no protótipo interativo) */
+  /** Payload de livro real em página dupla para a animação programática recém-disparada (Item 5). */
+  doublePageBook?: DoublePageTurnPayload | null;
+  /** Prévias completas para arraste interativo em página dupla (LTR/RTL). */
+  doublePageNextBook?: DoublePageTurnPayload | null;
+  doublePagePrevBook?: DoublePageTurnPayload | null;
+  /** Quando definido (0..1), renderiza exatamente este quadro (usado no protótipo interativo). */
   controlledProgress?: number | null;
   interactive?: boolean;
   disabled?: boolean;
@@ -49,12 +66,137 @@ interface ActiveTurnState {
   underContent?: ReactNode;
   leafImageSrc?: string | null;
   backImageSrc?: string | null;
+  doubleBook?: DoublePageTurnPayload | null;
 }
 
-const PROGRAMMATIC_DURATION_MS = 520;
-const SETTLE_MIN_MS = 220;
-const SETTLE_MAX_MS = 400;
-const DRAG_ACTIVATE_PX = 16;
+const PROGRAMMATIC_DURATION_MS = 480;
+const SETTLE_MIN_MS = 200;
+const SETTLE_MAX_MS = 380;
+const DRAG_ACTIVATE_PX = 18;
+
+/**
+ * Folha dupla de livro real girando em torno da LOMBADA CENTRAL (Item 5),
+ * com frente (0°–90°) e verso (90°–180° desespelhado), sombra na lombada e sombra projetada.
+ */
+function DoublePageBookLeaf({
+  payload,
+  progress,
+  direction,
+  rtl,
+  width,
+}: {
+  payload: DoublePageTurnPayload;
+  progress: number;
+  direction: 'next' | 'prev';
+  rtl: boolean;
+  width: number;
+}) {
+  const frame = useMemo(
+    () => computeDoublePageTurnFrame(progress, direction, rtl),
+    [progress, direction, rtl],
+  );
+  const isRightOrigin = frame.originHalf === 'right';
+  const perspectivePx = Math.max(900, Math.round(width * 1.45));
+  const liftZ = Math.sin(progress * Math.PI) * 14;
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      style={{ perspective: `${perspectivePx}px`, transformStyle: 'preserve-3d' }}
+    >
+      {/* Base completa: ambas as metades estáticas sempre preenchidas (zero tela vazia). */}
+      <div className="grid h-full w-full grid-cols-2">
+        <div className="relative h-full w-full overflow-hidden">
+          {payload.staticLeft}
+          {/* Sombra projetada sobre a metade esquerda quando a folha vira para a esquerda */}
+          {isRightOrigin && frame.isBackFace && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: `linear-gradient(to left, rgba(0,0,0,${(frame.castShadowOpacity * 0.7).toFixed(3)}) 0%, rgba(0,0,0,0) 68%)`,
+              }}
+            />
+          )}
+        </div>
+        <div className="relative h-full w-full overflow-hidden">
+          {payload.staticRight}
+          {/* Sombra projetada sobre a metade direita quando a folha vira para a direita */}
+          {!isRightOrigin && frame.isBackFace && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: `linear-gradient(to right, rgba(0,0,0,${(frame.castShadowOpacity * 0.7).toFixed(3)}) 0%, rgba(0,0,0,0) 68%)`,
+              }}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Sombra sutil da lombada central */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-10 -translate-x-1/2"
+        style={{
+          background: `linear-gradient(to right, rgba(0,0,0,0) 0%, rgba(0,0,0,${frame.gutterShadowOpacity.toFixed(3)}) 50%, rgba(0,0,0,0) 100%)`,
+        }}
+      />
+
+      {/* Folha girando a partir da lombada central (50%) */}
+      <div
+        className="absolute inset-y-0 w-1/2 will-change-transform"
+        style={{
+          left: isRightOrigin ? '50%' : '0%',
+          transformOrigin: isRightOrigin ? 'left center' : 'right center',
+          transformStyle: 'preserve-3d',
+          transform: `translateZ(${liftZ.toFixed(1)}px) rotateY(${frame.signedAngleDeg.toFixed(2)}deg)`,
+        }}
+      >
+        {/* Frente (0°–90°) */}
+        <div
+          className="absolute inset-0 overflow-hidden"
+          style={{
+            backfaceVisibility: 'hidden',
+            WebkitBackfaceVisibility: 'hidden',
+          }}
+        >
+          {payload.frontFace}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0"
+            style={{
+              background: isRightOrigin
+                ? `linear-gradient(to right, rgba(0,0,0,${(frame.gutterShadowOpacity * 0.65).toFixed(3)}) 0%, rgba(255,255,255,${(frame.curvature * 0.14).toFixed(3)}) 35%, rgba(0,0,0,${(frame.castShadowOpacity * 0.45).toFixed(3)}) 100%)`
+                : `linear-gradient(to left, rgba(0,0,0,${(frame.gutterShadowOpacity * 0.65).toFixed(3)}) 0%, rgba(255,255,255,${(frame.curvature * 0.14).toFixed(3)}) 35%, rgba(0,0,0,${(frame.castShadowOpacity * 0.45).toFixed(3)}) 100%)`,
+            }}
+          />
+        </div>
+
+        {/* Verso (90°–180°, rotacionado 180° para leitura correta!) */}
+        <div
+          className="absolute inset-0 overflow-hidden"
+          style={{
+            transform: 'rotateY(180deg)',
+            backfaceVisibility: 'hidden',
+            WebkitBackfaceVisibility: 'hidden',
+          }}
+        >
+          {payload.backFace}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0"
+            style={{
+              background: isRightOrigin
+                ? `linear-gradient(to left, rgba(0,0,0,${(frame.gutterShadowOpacity * 0.65).toFixed(3)}) 0%, rgba(255,255,255,${(frame.curvature * 0.14).toFixed(3)}) 35%, rgba(0,0,0,${(frame.castShadowOpacity * 0.45).toFixed(3)}) 100%)`
+                : `linear-gradient(to right, rgba(0,0,0,${(frame.gutterShadowOpacity * 0.65).toFixed(3)}) 0%, rgba(255,255,255,${(frame.curvature * 0.14).toFixed(3)}) 35%, rgba(0,0,0,${(frame.castShadowOpacity * 0.45).toFixed(3)}) 100%)`,
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface CurvedLeafMeshProps {
   progress: number;
@@ -69,7 +211,7 @@ interface CurvedLeafMeshProps {
 }
 
 /**
- * Malha curva de N faixas verticais simulando papel dobrando em 3D,
+ * Malha curva de N faixas verticais simulando papel dobrando em 3D (página simples),
  * com iluminação direcional por faixa, verso visível após 90° e sombra projetada.
  */
 function CurvedLeafMesh({
@@ -93,8 +235,6 @@ function CurvedLeafMesh({
   const isLeftHinge = frame.hingeSide === 'left';
 
   if (!imageSrc) {
-    // Fallback leve e fluido para ReactNode genérico (ex.: <canvas> PDF com overlay de texto):
-    // curva visual em 3D com dobra orgânica, verso sutil e sombra projetada sem clonar nós pesados.
     const foldAngle = isLeftHinge ? -progress * 112 : progress * 112;
     const skewDeg = Math.sin(progress * Math.PI) * (isLeftHinge ? -6.5 : 6.5);
     const liftZ = Math.sin(progress * Math.PI) * 32;
@@ -103,7 +243,6 @@ function CurvedLeafMesh({
 
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        {/* Sombra projetada difusa sobre a página revelada abaixo */}
         <div
           aria-hidden="true"
           className="absolute inset-0"
@@ -131,7 +270,6 @@ function CurvedLeafMesh({
               className="absolute inset-0 bg-[#EFEAE1]/75 mix-blend-multiply"
             />
           )}
-          {/* Especular e sombra de dobra simulando curvatura cilíndrica */}
           <div
             aria-hidden="true"
             className="absolute inset-0"
@@ -152,7 +290,6 @@ function CurvedLeafMesh({
       className="pointer-events-none absolute inset-0 overflow-hidden"
       style={{ perspective: `${Math.round(safeW * 2.4)}px`, transformStyle: 'preserve-3d' }}
     >
-      {/* Sombra projetada difusa sobre a página inferior */}
       <div
         className="absolute inset-0"
         style={{
@@ -162,9 +299,8 @@ function CurvedLeafMesh({
         }}
       />
 
-      {/* Malha curva de N faixas verticais conectadas */}
       {frame.strips.map((strip) => {
-        const stripW = strip.uWidth * safeW + 0.75; // +0.75 px evita micro-frestas de subpixel
+        const stripW = strip.uWidth * safeW + 0.75;
         const leftPx = strip.offsetX * safeW;
         const zPx = strip.depthZ * safeW * 0.65;
         const rotY = isLeftHinge ? -strip.angleDeg : strip.angleDeg;
@@ -174,10 +310,7 @@ function CurvedLeafMesh({
 
         const shadeAlpha = strip.lighting < 1 ? (1 - strip.lighting) * 0.85 : 0;
         const specAlpha = strip.lighting > 1 ? (strip.lighting - 1) * 1.15 : 0;
-
-        const activeBg = strip.isBackFace
-          ? (backImageSrc ?? imageSrc)
-          : imageSrc;
+        const activeBg = strip.isBackFace ? (backImageSrc ?? imageSrc) : imageSrc;
 
         return (
           <div
@@ -223,8 +356,9 @@ function CurvedLeafMesh({
 }
 
 /**
- * Componente de virada de página realista com folha curva, verso, sombra projetada,
- * acompanhamento do dedo/mouse, cancelamento suave no meio e coalescência.
+ * Componente de virada de página realista (folha simples curva ou livro aberto pela lombada central),
+ * com acompanhamento do dedo/mouse (inclusive swipe mesmo quando animação está desativada — Item 7)
+ * e cancelamento imediato em multi-touch (pinça).
  */
 export function CurvedPageTurn({
   pageKey,
@@ -235,6 +369,9 @@ export function CurvedPageTurn({
   leafImageSrc = null,
   prevLeafImageSrc = null,
   backFaceImageSrc = null,
+  doublePageBook = null,
+  doublePageNextBook = null,
+  doublePagePrevBook = null,
   controlledProgress = null,
   interactive = false,
   disabled = false,
@@ -250,18 +387,21 @@ export function CurvedPageTurn({
 }: CurvedPageTurnProps) {
   const systemReduced = useReducedMotion();
   const canAnimate = enabled && !systemReduced;
-  const allowDrag = interactive && !disabled && canAnimate && controlledProgress === null;
+  // Mesmo com animação desativada, o gesto de arrastar continua trocando de página (Item 7)!
+  const allowSwipeGesture = interactive && !disabled && controlledProgress === null;
 
   const [turn, setTurn] = useState<ActiveTurnState | null>(null);
   const [stageSize, setStageSize] = useState({ width: 480, height: 640 });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
   const lastKeyRef = useRef<string | number>(pageKey);
   const skipNextKeyAnimRef = useRef(false);
   const suppressClickUntilRef = useRef(0);
   const prevContentRef = useRef<ReactNode>(previousContent);
   const prevImgRef = useRef<string | null>(prevLeafImageSrc);
+  const doubleBookRef = useRef<DoublePageTurnPayload | null>(doublePageBook);
 
   const dragRef = useRef<{
     pointerId: number;
@@ -277,6 +417,7 @@ export function CurvedPageTurn({
   useEffect(() => {
     prevContentRef.current = previousContent;
     prevImgRef.current = prevLeafImageSrc;
+    doubleBookRef.current = doublePageBook;
   });
 
   useEffect(() => {
@@ -301,7 +442,7 @@ export function CurvedPageTurn({
 
   useEffect(() => () => cancelRaf(), []);
 
-  // Animação programática (~520 ms) com coalescência (cancela qualquer rAF anterior).
+  // Animação programática (~480 ms) com coalescência.
   useEffect(() => {
     if (controlledProgress !== null) return;
     if (lastKeyRef.current === pageKey) return;
@@ -314,7 +455,8 @@ export function CurvedPageTurn({
 
     const leafSnapshot = prevContentRef.current;
     const leafImg = prevImgRef.current;
-    if (!canAnimate || (leafSnapshot === undefined && !leafImg)) {
+    const bookPayload = doubleBookRef.current;
+    if (!canAnimate || (!bookPayload && leafSnapshot === undefined && !leafImg)) {
       cancelRaf();
       return;
     }
@@ -340,6 +482,7 @@ export function CurvedPageTurn({
         leafContent: leafSnapshot,
         leafImageSrc: leafImg,
         backImageSrc: backFaceImageSrc,
+        doubleBook: bookPayload,
       });
       rafRef.current = window.requestAnimationFrame(step);
     };
@@ -348,7 +491,16 @@ export function CurvedPageTurn({
   }, [pageKey, direction, canAnimate, controlledProgress, backFaceImageSrc]);
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (!allowDrag || e.button !== 0) return;
+    activePointersRef.current.add(e.pointerId);
+    // Ao detectar 2º dedo (pinça), cancela imediatamente qualquer arraste de virada!
+    if (activePointersRef.current.size >= 2) {
+      dragRef.current = null;
+      cancelRaf();
+      setTurn(null);
+      return;
+    }
+
+    if (!allowSwipeGesture || e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-pdf-text], [data-no-turn]')) return;
     const sel = window.getSelection()?.toString() ?? '';
@@ -367,6 +519,10 @@ export function CurvedPageTurn({
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (activePointersRef.current.size >= 2) {
+      dragRef.current = null;
+      return;
+    }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
 
@@ -398,13 +554,16 @@ export function CurvedPageTurn({
         : 'prev';
     const allowed = dir === 'next' ? canNext : canPrev;
     const width = Math.max(stageRef.current?.clientWidth ?? 400, 220);
-    const rawProgress = Math.min(1, Math.abs(dx) / (width * 0.78));
+    const rawProgress = Math.min(1, Math.abs(dx) / (width * 0.72));
     const progress = allowed ? rawProgress : rawProgress * 0.14;
 
     drag.dir = dir;
     drag.progress = progress;
     drag.blocked = !allowed;
 
+    if (!canAnimate) return;
+
+    const dragBook = dir === 'next' ? doublePageNextBook : doublePagePrevBook;
     setTurn({
       mode: 'drag',
       dir,
@@ -414,12 +573,21 @@ export function CurvedPageTurn({
       leafContent: dir === 'next' ? undefined : prevPreview,
       leafImageSrc: dir === 'next' ? leafImageSrc : prevLeafImageSrc,
       backImageSrc: backFaceImageSrc,
+      doubleBook: dragBook ?? null,
     });
   };
 
   const settleDrag = (drag: NonNullable<typeof dragRef.current>, dx: number, dtMs: number) => {
     const velocity = Math.abs(dx) / Math.max(16, dtMs);
     const shouldCommit = shouldCommitPageTurn(drag.progress, velocity, drag.blocked);
+
+    if (!canAnimate) {
+      if (shouldCommit) {
+        if (drag.dir === 'next') onTurnNext?.();
+        else onTurnPrev?.();
+      }
+      return;
+    }
 
     const from = drag.progress;
     const to = shouldCommit ? 1 : 0;
@@ -429,6 +597,7 @@ export function CurvedPageTurn({
       Math.min(SETTLE_MAX_MS, distance * PROGRAMMATIC_DURATION_MS),
     );
     const startTs = performance.now();
+    const dragBook = drag.dir === 'next' ? doublePageNextBook : doublePagePrevBook;
 
     cancelRaf();
     const tick = (now: number) => {
@@ -456,6 +625,7 @@ export function CurvedPageTurn({
         leafContent: drag.dir === 'next' ? undefined : prevPreview,
         leafImageSrc: drag.dir === 'next' ? leafImageSrc : prevLeafImageSrc,
         backImageSrc: backFaceImageSrc,
+        doubleBook: dragBook ?? null,
       });
       rafRef.current = window.requestAnimationFrame(tick);
     };
@@ -464,12 +634,13 @@ export function CurvedPageTurn({
   };
 
   const handlePointerEnd = (e: PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     dragRef.current = null;
 
     if (!drag.active) return;
-    suppressClickUntilRef.current = performance.now() + 260;
+    suppressClickUntilRef.current = performance.now() + 280;
     const dx = e.clientX - drag.startX;
     const dtMs = performance.now() - drag.startTime;
     settleDrag(drag, dx, dtMs);
@@ -493,6 +664,7 @@ export function CurvedPageTurn({
           leafContent: children,
           leafImageSrc,
           backImageSrc: backFaceImageSrc,
+          doubleBook: doublePageBook,
         }
       : turn;
 
@@ -503,8 +675,9 @@ export function CurvedPageTurn({
     (activeTurn?.mode === 'drag' || activeTurn?.mode === 'controlled') &&
     activeTurn.dir === 'prev';
 
+  const hasDoubleBookTurn = Boolean(activeTurn?.doubleBook);
   const leafProgress = activeTurn
-    ? isDragPrev
+    ? !hasDoubleBookTurn && isDragPrev
       ? 1 - activeTurn.progress
       : activeTurn.progress
     : 0;
@@ -519,8 +692,8 @@ export function CurvedPageTurn({
       onClickCapture={handleClickCapture}
       className={`page-turn-stage relative select-none overflow-hidden ${className}`}
     >
-      {/* Página base revelada sob a folha */}
-      {isDragNext ? (
+      {/* Página base */}
+      {isDragNext && !hasDoubleBookTurn ? (
         <div className="relative h-full w-full">
           {activeTurn?.underContent ?? <div className="h-full w-full bg-bg" />}
         </div>
@@ -528,8 +701,17 @@ export function CurvedPageTurn({
         <div className="relative h-full w-full">{children}</div>
       )}
 
-      {/* Folha curva em movimento */}
-      {activeTurn && (
+      {/* Folha dupla (livro real pela lombada central) ou folha simples curva */}
+      {activeTurn && activeTurn.doubleBook && (
+        <DoublePageBookLeaf
+          payload={activeTurn.doubleBook}
+          progress={activeTurn.progress}
+          direction={activeTurn.dir}
+          rtl={rtl}
+          width={stageSize.width}
+        />
+      )}
+      {activeTurn && !activeTurn.doubleBook && (
         <CurvedLeafMesh
           progress={leafProgress}
           direction={activeTurn.dir}

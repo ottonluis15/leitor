@@ -1,5 +1,8 @@
 import type { ReactNode } from 'react';
-import { CurvedPageTurn } from '@/features/reader/CurvedPageTurn';
+import {
+  CurvedPageTurn,
+  type DoublePageTurnPayload,
+} from '@/features/reader/CurvedPageTurn';
 
 export interface PageTurnAnimatorProps {
   pageKey: string | number;
@@ -10,6 +13,9 @@ export interface PageTurnAnimatorProps {
   leafImageSrc?: string | null;
   prevLeafImageSrc?: string | null;
   backFaceImageSrc?: string | null;
+  doublePageBook?: DoublePageTurnPayload | null;
+  doublePageNextBook?: DoublePageTurnPayload | null;
+  doublePagePrevBook?: DoublePageTurnPayload | null;
   interactive?: boolean;
   disabled?: boolean;
   canPrev?: boolean;

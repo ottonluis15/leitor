@@ -138,3 +138,59 @@ export function computeCurvedPageTurnFrame(
     strips,
   };
 }
+
+export interface DoublePageTurnFrame {
+  progress: number;
+  /** Metade do livro aberto de onde a folha se solta e gira em torno da lombada central. */
+  originHalf: 'left' | 'right';
+  /** Ângulo Y em graus (0..180) em relação ao plano do livro aberto. */
+  angleDeg: number;
+  /** Sinal da rotação CSS rotateY: negativo quando gira para a esquerda, positivo para a direita. */
+  signedAngleDeg: number;
+  /** Verdadeiro após cruzar 90° (mostrando o verso com a página seguinte). */
+  isBackFace: boolean;
+  /** Curvatura sutil de papel no meio do giro [0..0.55]. */
+  curvature: number;
+  /** Opacidade da sombra projetada sobre a metade oposta [0..0.42]. */
+  castShadowOpacity: number;
+  /** Sombra constante/dinâmica da lombada central do livro aberto [0.12..0.38]. */
+  gutterShadowOpacity: number;
+}
+
+/**
+ * Matemática pura para virada de livro real em página dupla (Item 5):
+ * - A folha gira sempre em torno da LOMBADA CENTRAL (50% da largura do spread).
+ * - LTR próxima: parte da direita e gira para a esquerda (-180°).
+ * - LTR anterior: parte da esquerda e gira para a direita (+180°).
+ * - RTL (mangá) próxima: parte da esquerda e gira para a direita (+180°).
+ * - RTL (mangá) anterior: parte da direita e gira para a esquerda (-180°).
+ */
+export function computeDoublePageTurnFrame(
+  rawProgress: number,
+  direction: 'next' | 'prev' = 'next',
+  rtl = false,
+): DoublePageTurnFrame {
+  const progress = Math.max(0, Math.min(1, Number.isFinite(rawProgress) ? rawProgress : 0));
+  const originHalf: 'left' | 'right' = rtl
+    ? direction === 'next'
+      ? 'left'
+      : 'right'
+    : direction === 'next'
+      ? 'right'
+      : 'left';
+
+  const angleDeg = progress * 180;
+  const signedAngleDeg = originHalf === 'right' ? -angleDeg : angleDeg;
+  const sinP = Math.sin(progress * Math.PI);
+
+  return {
+    progress,
+    originHalf,
+    angleDeg,
+    signedAngleDeg,
+    isBackFace: angleDeg > 90,
+    curvature: sinP * 0.52,
+    castShadowOpacity: sinP * 0.4,
+    gutterShadowOpacity: 0.14 + sinP * 0.22,
+  };
+}

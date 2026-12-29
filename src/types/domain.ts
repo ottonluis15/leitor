@@ -208,6 +208,7 @@ export interface ReaderPreferences {
   brightness: number;
   useSystemBrightness: boolean;
   lightTemperature: number;
+  pagesLoadedAtOnce: 1 | 2 | 3 | 4 | 5;
 }
 
 export type ReadingOrientation = 'horizontal' | 'vertical';
@@ -412,6 +413,12 @@ export interface SystemDiagnostics {
   persistentFolderStrategy: string;
 }
 
+export interface BackupFileWarning {
+  bookId: string;
+  fileName: string;
+  reason: string;
+}
+
 export interface BackupExportSummary {
   outputPath: string;
   sizeBytes: number;
@@ -420,6 +427,7 @@ export interface BackupExportSummary {
   includedBooksCount: number;
   annotationsCount: number;
   coversCount: number;
+  failedBooks?: BackupFileWarning[];
 }
 
 export interface BackupRestoreSummary {
@@ -430,6 +438,8 @@ export interface BackupRestoreSummary {
   annotationsCount: number;
   coversRestored: number;
   missingBooksCount: number;
+  skippedCorruptFiles?: number;
+  warnings?: BackupFileWarning[];
   schemaVersion: number;
 }
 

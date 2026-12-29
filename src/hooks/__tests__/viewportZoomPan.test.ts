@@ -3,6 +3,7 @@ import { computeViewportInfo } from '../useBreakpoint';
 import {
   computeFocalScroll,
   computePinchGpuTransform,
+  computeWheelZoomTarget,
   isDoubleTap,
 } from '../useViewportZoomPan';
 
@@ -41,6 +42,13 @@ describe('useViewportZoomPan & useBreakpoint (Itens 6, 7, 8)', () => {
     );
     expect(clamped.targetZoom).toBe(4);
     expect(clamped.relScale).toBe(2);
+  });
+
+  it('calcula zoom contínuo de Ctrl+scroll no PC respeitando limites', () => {
+    expect(computeWheelZoomTarget(1, -100, 0.5, 4)).toBeGreaterThan(1);
+    expect(computeWheelZoomTarget(1, 100, 0.5, 4)).toBeLessThan(1);
+    expect(computeWheelZoomTarget(4, -500, 0.5, 4)).toBe(4);
+    expect(computeWheelZoomTarget(0.5, 500, 0.5, 4)).toBe(0.5);
   });
 
   it('distingue toque duplo de dois toques lentos ou distantes', () => {

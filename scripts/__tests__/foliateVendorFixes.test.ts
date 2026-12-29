@@ -26,5 +26,13 @@ describe('foliate-js vendor fixes (Item 1)', () => {
     const src = fs.readFileSync(path.join(VENDOR_DIR, 'view.js'), 'utf8');
     expect(src).toContain('Array.isArray(m.type)');
     expect(src).toContain("typeof m.type === 'string'");
+    expect(src).toContain('sectionFraction: fraction');
+  });
+
+  it('garante que paginator.js não dispara snap em toque parado e possui deadzone', () => {
+    const src = fs.readFileSync(path.join(VENDOR_DIR, 'paginator.js'), 'utf8');
+    expect(src).toContain('if (this.scrolled || !didScroll || !state) return');
+    expect(src).toContain('Math.hypot(totalDx, totalDy) < 10');
+    expect(src).toContain('detail.sectionPages');
   });
 });

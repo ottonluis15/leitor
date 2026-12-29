@@ -2,7 +2,7 @@
 
 Aplicativo multiplataforma de leitura **100% offline, sem conta e não destrutivo** (nunca modifica os arquivos originais do usuário), construído com Tauri 2, React, TypeScript (`strict`), Tailwind CSS v4 e Rust.
 
-> **Versão atual:** **v0.4.0** — veja todas as novidades em [CHANGELOG.md](./CHANGELOG.md) e o histórico técnico em [PROGRESSO.md](./PROGRESSO.md).
+> **Versão atual:** **v0.5.0** — veja todas as novidades em [CHANGELOG.md](./CHANGELOG.md) e o histórico técnico em [PROGRESSO.md](./PROGRESSO.md).
 
 ## Formatos suportados
 - **Livros refluíveis:** `EPUB`, `MOBI`, `AZW3`, `FB2`, `TXT` (sem DRM).
@@ -12,12 +12,12 @@ Aplicativo multiplataforma de leitura **100% offline, sem conta e não destrutiv
 ## Principais recursos
 - **Biblioteca e organização:** capas em cache (incluindo backfill em segundo plano de PDFs), busca instantânea FTS5 (sem acentos), filtros, ordenação, favoritos, avaliação (1–5 estrelas), resenha, coleções completas (criar, renomear, excluir, adicionar/remover múltiplas obras) e edição manual protegida de título/autor.
 - **Importação segura e não destrutiva:** arquivos avulsos ou pastas inteiras com subpastas, detecção de duplicados por hash BLAKE3, religação automática de obras ausentes e suporte persistente ao **Storage Access Framework (SAF)** no Android (`content://`).
-- **Leitor em tela cheia:** modos **Paginado (horizontal)** e **Contínuo (vertical)** com barras que não cobrem a página, fundo seguindo o tema ativo (incluindo temas personalizados), animação de **folha curva** interativa (desativável e respeitando reduzir movimento), página dupla, ajuste **Largura / Altura / Original** (tanto no paginado quanto na rolagem vertical) e leitura RTL para mangás.
-- **Gestos e navegação avançada:** zoom por pinça via GPU centrado nos dedos (renderiza alta resolução apenas ao soltar), pan fluido com zoom, toque duplo, botão/gesto voltar nativo no Android (fecha painéis antes de salvar e retornar à tela de origem), zonas de toque consistentes após rotação, **Ir para página** (`G`), **Sumário interativo** recolhível com busca e progresso por capítulo, aba **Páginas** com busca numérica por lupa sem abrir a página, prévia flutuante na barra de progresso e **Page Flip** (espiar sem alterar o progresso salvo).
+- **Leitor em tela cheia:** modos **Paginado (horizontal)** e **Contínuo (vertical)** com barras que não cobrem a página, fundo seguindo o tema ativo, zoom padrão **100% = Tela inteira**, opção **Páginas carregadas por vez (1–5, padrão 3)**, animação de **livro real em página dupla** (giro pela lombada central em LTR/RTL) e **folha curva** em página simples, páginas horizontais exibidas sozinhas sem desalinhar pares, commit atômico sem telas vazias e leitura RTL para mangás.
+- **Gestos e navegação avançada:** zoom por pinça contínua via GPU sem saltos no Android, `Ctrl + rolagem` centrado no cursor no PC (sem ampliar a interface), toque duplo sem piscar a barra, arraste em HQ sem conflito com zoom, tooltips `"Nome (Atalho)"` abaixo dos botões no PC, botão/gesto voltar nativo no Android, zonas de toque consistentes após rotação e em MOBI/AZW3, **Ir para página** (`G`), **Sumário interativo** recolhível com progresso real por capítulo em todos os formatos, aba **Páginas** virtualizada com miniaturas leves (`book://thumb/`) e busca por lupa sem abrir a página, prévia flutuante e **Page Flip**.
 - **Anotações e desenho livre:** grifos em múltiplas cores e notas de texto (CFI em EPUB/MOBI e retângulos normalizados em PDF), barra de seleção própria no leitor (incluindo dentro de iframes no Android), desenho livre com traços presos à página (`[0..1]`), estabilizador de traço, pressão/borracha de stylus, desfazer/refazer, busca e exportação em Markdown.
 - **Conforto visual e dicionário offline:** temas **Branco, Creme, Escuro, Preto (OLED) e Personalizado** (aparências nomeadas e persistentes), fontes embutidas **Inter** e **Literata**, peso da fonte ajustável em refluíveis, controle de brilho (**"Usar brilho do sistema"** no Android sem clarear ao reduzir, restaurando ao sair), temperatura de luz aplicada apenas sobre a página e **6 dicionários bilíngues offline WikDict (PT/EN/ES, CC BY-SA 4.0)** com lematizador morfológico, fallback reverso e histórico de consultas.
 - **Atalhos no PC:** `←/→`, `PageUp/Down`, `Espaço/Shift+Espaço`, `Home/End`, `Ctrl +/-/0`, `F11`, `Ctrl+F`, `G`, `T`, `B`, `D`, `?` e `Esc`.
-- **Backup e restauração:** `.zip` **sem os livros** (leve, religado pelo hash BLAKE3 ao restaurar/reimportar) ou **com os livros** (completo, em streaming), incluindo SQLite v5 (progresso, favoritos, notas, resenhas, grifos, desenhos, coleções, aparências e histórico do dicionário) e capas em cache.
+- **Backup e restauração:** `.zip` **sem os livros** (leve, religado pelo hash BLAKE3 ao restaurar/reimportar) ou **com os livros** (completo, em streaming com validação de tamanho `> 0` e hash BLAKE3 via staging atômico sem sobrescrever arquivos válidos), incluindo SQLite v5 e capas em cache.
 
 ## Stack técnica
 - **Shell nativo:** Tauri 2 (`2.13.1`, `plugin-dialog 2.9.0`, `plugin-fs 2.8.0`)
@@ -32,7 +32,7 @@ Aplicativo multiplataforma de leitura **100% offline, sem conta e não destrutiv
 - **Windows:** 10+ (WebView2)
 - **macOS:** 13+ (WKWebView)
 - **Linux:** WebKitGTK 4.1
-- **Android:** 10+ (API 29, `versionCode: 4000`)
+- **Android:** 10+ (API 29, `versionCode: 5000`)
 - **iOS:** 16+
 
 ## Licenças das dependências principais (zero AGPL)

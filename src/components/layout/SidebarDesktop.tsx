@@ -9,6 +9,7 @@ import {
   PanelLeftOpen,
   Settings,
 } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { getDictionary } from '@/i18n';
 import { useAppStore, type AppRoute } from '@/state/useAppStore';
 
@@ -45,29 +46,31 @@ export function SidebarDesktop() {
           )}
         </div>
         {!collapsed && (
-          <button
-            type="button"
-            onClick={() => void updateSettings({ sidebarCollapsed: true })}
-            aria-label={dict.nav.collapseSidebar}
-            title={dict.nav.collapseSidebar}
-            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:bg-bg-subtle hover:text-text"
-          >
-            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <ActionTooltip label={dict.nav.collapseSidebar}>
+            <button
+              type="button"
+              onClick={() => void updateSettings({ sidebarCollapsed: true })}
+              aria-label={dict.nav.collapseSidebar}
+              className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+            >
+              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </ActionTooltip>
         )}
       </div>
 
       {collapsed && (
         <div className="flex justify-center pb-2">
-          <button
-            type="button"
-            onClick={() => void updateSettings({ sidebarCollapsed: false })}
-            aria-label={dict.nav.expandSidebar}
-            title={dict.nav.expandSidebar}
-            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:bg-bg-subtle hover:text-text"
-          >
-            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <ActionTooltip label={dict.nav.expandSidebar}>
+            <button
+              type="button"
+              onClick={() => void updateSettings({ sidebarCollapsed: false })}
+              aria-label={dict.nav.expandSidebar}
+              className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+            >
+              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </ActionTooltip>
         </div>
       )}
 
@@ -75,46 +78,47 @@ export function SidebarDesktop() {
         {items.map(({ id, label, icon: Icon }) => {
           const active = route === id;
           return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => navigate(id)}
-              aria-current={active ? 'page' : undefined}
-              title={collapsed ? label : undefined}
-              aria-label={label}
-              className={`touch-target flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-sm font-medium transition-colors duration-150 ${
-                collapsed ? 'justify-center px-0' : ''
-              } ${
-                active
-                  ? 'bg-bg-subtle text-accent-text'
-                  : 'text-text-muted hover:bg-bg-subtle hover:text-text'
-              }`}
-            >
-              <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-              {!collapsed && <span className="truncate">{label}</span>}
-            </button>
+            <ActionTooltip key={id} label={label} disabled={!collapsed}>
+              <button
+                type="button"
+                onClick={() => navigate(id)}
+                aria-current={active ? 'page' : undefined}
+                aria-label={label}
+                className={`touch-target flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-sm font-medium transition-colors duration-150 ${
+                  collapsed ? 'justify-center px-0' : ''
+                } ${
+                  active
+                    ? 'bg-bg-subtle text-accent-text'
+                    : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+                {!collapsed && <span className="truncate">{label}</span>}
+              </button>
+            </ActionTooltip>
           );
         })}
       </nav>
 
       <div className="border-t border-border p-2">
-        <button
-          type="button"
-          onClick={() => navigate('settings')}
-          aria-current={route === 'settings' || route === 'poc' ? 'page' : undefined}
-          title={collapsed ? dict.nav.settings : undefined}
-          aria-label={dict.nav.settings}
-          className={`touch-target flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-sm font-medium transition-colors duration-150 ${
-            collapsed ? 'justify-center px-0' : ''
-          } ${
-            route === 'settings' || route === 'poc'
-              ? 'bg-bg-subtle text-accent-text'
-              : 'text-text-muted hover:bg-bg-subtle hover:text-text'
-          }`}
-        >
-          <Settings className="h-5 w-5 shrink-0" aria-hidden="true" />
-          {!collapsed && <span className="truncate">{dict.nav.settings}</span>}
-        </button>
+        <ActionTooltip label={dict.nav.settings} disabled={!collapsed}>
+          <button
+            type="button"
+            onClick={() => navigate('settings')}
+            aria-current={route === 'settings' || route === 'poc' ? 'page' : undefined}
+            aria-label={dict.nav.settings}
+            className={`touch-target flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-sm font-medium transition-colors duration-150 ${
+              collapsed ? 'justify-center px-0' : ''
+            } ${
+              route === 'settings' || route === 'poc'
+                ? 'bg-bg-subtle text-accent-text'
+                : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+            }`}
+          >
+            <Settings className="h-5 w-5 shrink-0" aria-hidden="true" />
+            {!collapsed && <span className="truncate">{dict.nav.settings}</span>}
+          </button>
+        </ActionTooltip>
       </div>
     </aside>
   );

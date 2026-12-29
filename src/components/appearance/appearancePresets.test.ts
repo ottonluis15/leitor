@@ -27,6 +27,7 @@ const baseSettings: AppSettings = {
     brightness: 1,
     useSystemBrightness: true,
     lightTemperature: 0,
+    pagesLoadedAtOnce: 3,
   },
   savedAppearances: [],
   activeAppearanceId: null,

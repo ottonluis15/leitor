@@ -13,6 +13,10 @@ pub struct CustomThemeColors {
     pub accent: String,
 }
 
+fn default_pages_loaded_at_once() -> u8 {
+    3
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderPreferences {
@@ -28,6 +32,8 @@ pub struct ReaderPreferences {
     pub brightness: f64,
     pub use_system_brightness: bool,
     pub light_temperature: i32,
+    #[serde(default = "default_pages_loaded_at_once")]
+    pub pages_loaded_at_once: u8,
 }
 
 impl Default for ReaderPreferences {
@@ -45,6 +51,7 @@ impl Default for ReaderPreferences {
             brightness: 1.0,
             use_system_brightness: true,
             light_temperature: 0,
+            pages_loaded_at_once: 3,
         }
     }
 }
@@ -178,6 +185,7 @@ mod tests {
         assert!((parsed.reader_prefs.brightness - 1.0).abs() < f64::EPSILON);
         assert!(parsed.reader_prefs.use_system_brightness);
         assert_eq!(parsed.reader_prefs.light_temperature, 0);
+        assert_eq!(parsed.reader_prefs.pages_loaded_at_once, 3);
         assert!(parsed.saved_appearances.is_empty());
         assert!(parsed.active_appearance_id.is_none());
     }

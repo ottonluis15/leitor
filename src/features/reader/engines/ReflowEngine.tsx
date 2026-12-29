@@ -4,6 +4,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { EPUB } from '@foliate/epub.js';
 import { makeFB2 } from '@foliate/fb2.js';
@@ -21,7 +22,11 @@ import { computeContrastRatio, type ThemePalette } from '@/styles/themes';
 import { PageInkOverlay } from '@/components/annotations/PageInkOverlay';
 import type { AnnotationItem, BookItem, ReaderFlowMode, ReaderPreferences } from '@/types/domain';
 import type { TextSelectionInfo } from '@/components/annotations/HighlightPopover';
-import { computeVisibleTapRatio, flattenToc } from '../readerProgress';
+import {
+  computeReflowChapterProgress,
+  computeVisibleTapRatio,
+  flattenToc,
+} from '../readerProgress';
 import { buildReflowCss } from '../readerStyles';
 import { createTxtFoliateBook, type TxtFoliateBook } from '../txtBookAdapter';
 import type { ReaderHandle, ReaderLocation, ReaderSearchHit, TocItem } from '../readerTypes';
@@ -45,10 +50,19 @@ interface ReflowEngineProps {
   onAnnotationClick?: (annotation: AnnotationItem) => void;
   onKeyDown?: (event: KeyboardEvent) => void;
   onDoubleTapZoom?: (dir: 'in' | 'out') => void;
+  onWheelZoom?: (delta: 1 | -1) => void;
 }
 
 const MAX_SINGLE_GET_BYTES = 60 * 1024 * 1024;
 const RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function recordPerf(patch: { openMs?: number; renderMs?: number; cachedPages?: number }): void {
+  if (typeof window === 'undefined') return;
+  const w = window as unknown as {
+    __LEITOR_PERF__?: { openMs?: number; renderMs?: number; cachedPages?: number };
+  };
+  w.__LEITOR_PERF__ = { ...(w.__LEITOR_PERF__ ?? {}), ...patch };
+}
 
 async function fetchRawBookBlob(url: string, knownFileSize: number): Promise<Blob> {
   if (knownFileSize <= 0 || knownFileSize <= MAX_SINGLE_GET_BYTES) {
@@ -59,9 +73,9 @@ async function fetchRawBookBlob(url: string, knownFileSize: number): Promise<Blo
     }
   }
 
-  // Fallback em chunks HTTP 206 Range para arquivos > 60 MB (limite do protocolo book://)
   const head = await fetch(url, { method: 'HEAD' });
-  const totalLen = Number(head.headers.get('content-length') ?? knownFileSize);
+  const headerSize = Number(head.headers.get('x-leitor-file-size') ?? head.headers.get('content-length') ?? knownFileSize);
+  const totalLen = Number.isFinite(headerSize) && headerSize > 0 ? headerSize : knownFileSize;
   if (!Number.isFinite(totalLen) || totalLen <= 0) {
     throw new Error('Não foi possível determinar o tamanho do arquivo.');
   }
@@ -102,9 +116,7 @@ function mapTocItems(
   });
 }
 
-function countTocNodes(
-  items: Array<{ subitems?: unknown[] }> = [],
-): number {
+function countTocNodes(items: Array<{ subitems?: unknown[] }> = []): number {
   let total = 0;
   for (const item of items) {
     total += 1;
@@ -113,6 +125,94 @@ function countTocNodes(
     }
   }
   return total;
+}
+
+interface TocSpanInfo {
+  href: string;
+  sectionIndex: number;
+  endSectionIndex: number;
+}
+
+function buildTocSpanMap(view: View, flat: TocItem[]): Map<string, TocSpanInfo> {
+  const map = new Map<string, TocSpanInfo>();
+  if (!view.resolveNavigation) return map;
+  const resolved: Array<{ href: string; index: number }> = [];
+  for (const item of flat) {
+    try {
+      const r = view.resolveNavigation(item.href);
+      if (r && typeof r.index === 'number' && r.index >= 0) {
+        resolved.push({ href: item.href, index: r.index });
+      }
+    } catch {
+      // Ignora âncora não resolvida
+    }
+  }
+  const totalSections = view.book.sections?.length ?? 1;
+  for (let i = 0; i < resolved.length; i += 1) {
+    const cur = resolved[i]!;
+    const next = resolved[i + 1];
+    const endSec = next
+      ? next.index > cur.index
+        ? next.index - 1
+        : cur.index
+      : Math.max(cur.index, totalSections - 1);
+    map.set(cur.href, {
+      href: cur.href,
+      sectionIndex: cur.index,
+      endSectionIndex: endSec,
+    });
+  }
+  return map;
+}
+
+/**
+ * Calcula posições normalizadas [0..1] de âncoras de capítulos que dividem a MESMA seção
+ * (caso clássico de MOBI6 com âncoras #filepos).
+ */
+function measureSameSectionAnchors(
+  view: View,
+  doc: Document,
+  sectionIndex: number,
+  flat: TocItem[],
+  spanMap: Map<string, TocSpanInfo>,
+): Map<string, { start: number; end: number }> {
+  const out = new Map<string, { start: number; end: number }>();
+  if (!view.resolveNavigation) return out;
+  const itemsInSection = flat.filter((t) => spanMap.get(t.href)?.sectionIndex === sectionIndex);
+  if (itemsInSection.length <= 1) return out;
+
+  const docRect = doc.documentElement.getBoundingClientRect();
+  const totalSpan = Math.max(docRect.width, doc.documentElement.scrollWidth, 1);
+  const points: Array<{ href: string; pos: number }> = [];
+
+  for (const item of itemsInSection) {
+    try {
+      const res = view.resolveNavigation(item.href);
+      const target = res?.anchor?.(doc);
+      if (!target) continue;
+      const r =
+        target instanceof Range
+          ? target.getBoundingClientRect()
+          : target.getBoundingClientRect();
+      const raw = (r.left - docRect.left) / totalSpan;
+      if (Number.isFinite(raw)) {
+        points.push({ href: item.href, pos: Math.max(0, Math.min(1, raw)) });
+      }
+    } catch {
+      // Ignora âncora sem retângulo
+    }
+  }
+
+  points.sort((a, b) => a.pos - b.pos);
+  for (let i = 0; i < points.length; i += 1) {
+    const cur = points[i]!;
+    const next = points[i + 1];
+    out.set(cur.href, {
+      start: cur.pos,
+      end: next && next.pos > cur.pos + 1e-4 ? next.pos : 1,
+    });
+  }
+  return out;
 }
 
 export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function ReflowEngine(
@@ -135,6 +235,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onAnnotationClick,
     onKeyDown,
     onDoubleTapZoom,
+    onWheelZoom,
   },
   ref,
 ) {
@@ -142,17 +243,24 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
   const viewRef = useRef<View | null>(null);
   const txtBookRef = useRef<TxtFoliateBook | null>(null);
   const flatTocRef = useRef<TocItem[]>([]);
+  const tocSpanMapRef = useRef<Map<string, TocSpanInfo>>(new Map());
+  const sameSectionBoundsRef = useRef<Map<string, { start: number; end: number }>>(new Map());
+  const activeDocRef = useRef<{ doc: Document; index: number } | null>(null);
   const lastLocRef = useRef<ReaderLocation | null>(null);
   const appliedHighlightsRef = useRef<Set<string>>(new Set());
   const lastSelectionAtRef = useRef(0);
   const lastTouchDragAtRef = useRef(0);
-  const lastRelocateAtRef = useRef(0);
+  const lastTouchHandledAtRef = useRef(0);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const turnPulseTimerRef = useRef<number | null>(null);
   const systemReduced = useReducedMotion();
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [currentLocatorKey, setCurrentLocatorKey] = useState('page-1');
   const [inkVisible, setInkVisible] = useState(true);
+  const [turnPulse, setTurnPulse] = useState<{ dir: 'next' | 'prev'; seq: number } | null>(null);
   const inkRevealTimerRef = useRef<number | null>(null);
 
   const callbacksRef = useRef({
@@ -164,7 +272,11 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onAnnotationClick,
     onKeyDown,
     onDoubleTapZoom,
+    onWheelZoom,
     annotations,
+    pageTurnAnimation: prefs.pageTurnAnimation,
+    flowMode,
+    systemReduced,
   });
   useEffect(() => {
     callbacksRef.current = {
@@ -176,9 +288,49 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       onAnnotationClick,
       onKeyDown,
       onDoubleTapZoom,
+      onWheelZoom,
       annotations,
+      pageTurnAnimation: prefs.pageTurnAnimation,
+      flowMode,
+      systemReduced,
     };
   });
+
+  const triggerTurnPulse = (dir: 'next' | 'prev') => {
+    if (
+      !callbacksRef.current.pageTurnAnimation ||
+      callbacksRef.current.systemReduced ||
+      callbacksRef.current.flowMode !== 'paginated'
+    ) {
+      return;
+    }
+    setTurnPulse((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }));
+    if (turnPulseTimerRef.current !== null) window.clearTimeout(turnPulseTimerRef.current);
+    turnPulseTimerRef.current = window.setTimeout(() => {
+      setTurnPulse(null);
+      turnPulseTimerRef.current = null;
+    }, 340);
+  };
+
+  const handleTapRatio = (ratio: number) => {
+    if (ratio < 0.25) callbacksRef.current.onSideTap('left');
+    else if (ratio > 0.75) callbacksRef.current.onSideTap('right');
+    else callbacksRef.current.onCenterTap();
+  };
+
+  const beginPageTransition = (dir?: 'next' | 'prev') => {
+    if (dir) triggerTurnPulse(dir);
+    // Oculta imediatamente o desenho da página anterior para nunca vazar na próxima.
+    setInkVisible(false);
+    if (inkRevealTimerRef.current !== null) {
+      window.clearTimeout(inkRevealTimerRef.current);
+      inkRevealTimerRef.current = null;
+    }
+    inkRevealTimerRef.current = window.setTimeout(() => {
+      setInkVisible(true);
+      inkRevealTimerRef.current = null;
+    }, 520);
+  };
 
   const navigateChapter = (delta: -1 | 1) => {
     const view = viewRef.current;
@@ -194,40 +346,22 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           : flat.length - 1;
     const target = flat[targetIdx];
     if (target?.href) {
+      beginPageTransition(delta > 0 ? 'next' : 'prev');
       void view.goTo(target.href);
     }
   };
 
-  const beginPageTransition = () => {
-    // Oculta imediatamente o desenho da página anterior para nunca vazar na próxima (Item 5).
-    setInkVisible(false);
-    if (inkRevealTimerRef.current !== null) {
-      window.clearTimeout(inkRevealTimerRef.current);
-      inkRevealTimerRef.current = null;
-    }
-    inkRevealTimerRef.current = window.setTimeout(() => {
-      setInkVisible(true);
-      inkRevealTimerRef.current = null;
-    }, 650);
-  };
-
   useImperativeHandle(ref, () => ({
     prev: () => {
-      beginPageTransition();
+      beginPageTransition('prev');
       void viewRef.current?.prev();
     },
     next: () => {
-      beginPageTransition();
+      beginPageTransition('next');
       void viewRef.current?.next();
     },
-    prevChapter: () => {
-      beginPageTransition();
-      navigateChapter(-1);
-    },
-    nextChapter: () => {
-      beginPageTransition();
-      navigateChapter(1);
-    },
+    prevChapter: () => navigateChapter(-1),
+    nextChapter: () => navigateChapter(1),
     goToPage: (page: number) => {
       const view = viewRef.current;
       const total = lastLocRef.current?.totalPages;
@@ -289,6 +423,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     const host = hostRef.current;
     if (!host) return;
     let cancelled = false;
+    const openStart = performance.now();
     let loadedBook: { destroy?: () => void } | null = null;
 
     const view = document.createElement('foliate-view') as View;
@@ -303,25 +438,44 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       const detail = (ev as CustomEvent<FoliateRelocateDetail>).detail;
       const frac = Math.max(0, Math.min(1, detail.fraction ?? 0));
       const pct = frac * 100;
-      const sectionMeta = (
-        detail as FoliateRelocateDetail & { section?: { current: number; total: number } }
-      ).section;
-      const sectionFrac =
-        sectionMeta && sectionMeta.total > 0
-          ? ((sectionMeta.current + 1) / sectionMeta.total) * 100
+      const sectionIdx = detail.sectionIndex ?? detail.section?.current ?? null;
+      const secFrac =
+        typeof detail.sectionFraction === 'number' && Number.isFinite(detail.sectionFraction)
+          ? detail.sectionFraction
           : null;
+      const secPages = detail.sectionPages ?? null;
+      const chapterHref = detail.tocItem?.href ?? null;
+      const span = chapterHref ? tocSpanMapRef.current.get(chapterHref) : undefined;
+      const sameSec = chapterHref ? sameSectionBoundsRef.current.get(chapterHref) : undefined;
+
+      // Calcula a porcentagem REAL dentro do capítulo atual (Item 16)!
+      const chapterPct = sameSec
+        ? computeReflowChapterProgress({
+            bookFraction: secFrac ?? frac,
+            chapterStartFraction: sameSec.start,
+            chapterEndFraction: sameSec.end,
+          })
+        : computeReflowChapterProgress({
+            bookFraction: frac,
+            sectionFraction: secFrac,
+            sectionPages: secPages,
+            sectionIndex: sectionIdx,
+            chapterStartSection: span?.sectionIndex ?? null,
+            chapterEndSection: span?.endSectionIndex ?? null,
+            sectionFractions: view.getSectionFractions?.() ?? null,
+          });
+
       const loc: ReaderLocation = {
         locatorType: 'cfi',
         locatorValue: detail.cfi ?? `fraction:${frac.toFixed(5)}`,
         chapterTitle: detail.tocItem?.label ?? null,
-        chapterHref: detail.tocItem?.href ?? null,
-        chapterProgress: sectionFrac,
+        chapterHref,
+        chapterProgress: chapterPct,
         currentPage: detail.location?.current !== undefined ? detail.location.current + 1 : null,
         totalPages: detail.location?.total ?? null,
         percentage: pct,
         fallbackFraction: frac,
       };
-      lastRelocateAtRef.current = performance.now();
       lastLocRef.current = loc;
       setCurrentLocatorKey(loc.locatorValue || 'page-1');
       if (inkRevealTimerRef.current !== null) {
@@ -360,6 +514,19 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     const handleLoad = (ev: Event) => {
       const { doc, index } = (ev as CustomEvent<{ doc: Document; index: number }>).detail ?? {};
       if (!doc) return;
+      activeDocRef.current = { doc, index };
+
+      // Mede âncoras de capítulos que compartilham a mesma seção (ex.: MOBI6).
+      window.setTimeout(() => {
+        if (cancelled) return;
+        sameSectionBoundsRef.current = measureSameSectionAnchors(
+          view,
+          doc,
+          index,
+          flatTocRef.current,
+          tocSpanMapRef.current,
+        );
+      }, 150);
 
       const emitSelection = () => {
         const sel = doc.defaultView?.getSelection();
@@ -411,12 +578,25 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         });
       };
 
-      // Encaminha atalhos de teclado de dentro do iframe para o handler unificado do leitor.
+      // Encaminha atalhos de teclado de dentro do iframe.
       doc.addEventListener('keydown', (keyEv: KeyboardEvent) => {
         callbacksRef.current.onKeyDown?.(keyEv);
       });
 
-      // Suprime menu flutuante nativo em touch/Android preservando seleção e alças (Item 8).
+      // PC: Ctrl+rolagem do mouse altera o tamanho da fonte sem dar zoom na interface (Item 9).
+      doc.addEventListener(
+        'wheel',
+        (wEv: WheelEvent) => {
+          if (wEv.ctrlKey || wEv.metaKey) {
+            wEv.preventDefault();
+            wEv.stopPropagation();
+            callbacksRef.current.onWheelZoom?.(wEv.deltaY < 0 ? 1 : -1);
+          }
+        },
+        { passive: false },
+      );
+
+      // Suprime menu flutuante nativo em touch/Android preservando seleção e alças.
       doc.addEventListener('contextmenu', (ctxEv: MouseEvent) => {
         const sel = doc.defaultView?.getSelection()?.toString() ?? '';
         if (sel.trim().length > 0) {
@@ -469,6 +649,10 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           if (t && Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 12) {
             touchMoved = true;
             lastTouchDragAtRef.current = performance.now();
+            if (singleTapTimerRef.current !== null) {
+              window.clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = null;
+            }
             setInkVisible(false);
           }
         },
@@ -479,62 +663,85 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         window.setTimeout(emitSelection, 20);
       });
 
+      // Captura de toque unificada diretamente no touchend (Itens 11, 13 e 14):
+      // sem depender do `click` sintético bloqueado por `relocate` espúrio!
       doc.addEventListener('touchend', (te: TouchEvent) => {
+        const target = te.target as HTMLElement | null;
         if (touchMoved) {
           lastTouchDragAtRef.current = performance.now();
           if (inkRevealTimerRef.current !== null) window.clearTimeout(inkRevealTimerRef.current);
-          inkRevealTimerRef.current = window.setTimeout(() => setInkVisible(true), 650);
+          inkRevealTimerRef.current = window.setTimeout(() => setInkVisible(true), 520);
           return;
         }
         window.setTimeout(emitSelection, 60);
+        if (target?.closest('a[href]')) return;
 
         const changed = te.changedTouches[0];
         if (!changed) return;
         const now = performance.now();
+        if (now - lastSelectionAtRef.current < 300) return;
+        const sel = doc.defaultView?.getSelection()?.toString() ?? '';
+        if (sel.trim().length > 0) return;
+
+        lastTouchHandledAtRef.current = now;
+        const ratio =
+          touchStartRatio !== null
+            ? touchStartRatio
+            : computeVisibleTapRatio(
+                changed.clientX,
+                doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0,
+                hostRef.current?.getBoundingClientRect().left ?? 0,
+                hostRef.current?.getBoundingClientRect().width || window.innerWidth,
+              );
+        touchStartRatio = null;
+
         const prevTap = lastTapRef.current;
         if (
           prevTap &&
-          now - prevTap.time < 290 &&
-          Math.hypot(changed.clientX - prevTap.x, changed.clientY - prevTap.y) < 30
+          now - prevTap.time < 260 &&
+          Math.hypot(changed.clientX - prevTap.x, changed.clientY - prevTap.y) < 32
         ) {
           lastTapRef.current = null;
-          lastTouchDragAtRef.current = now;
+          if (singleTapTimerRef.current !== null) {
+            window.clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = null;
+          }
           callbacksRef.current.onDoubleTapZoom?.('in');
-        } else {
-          lastTapRef.current = { time: now, x: changed.clientX, y: changed.clientY };
+          return;
         }
+
+        lastTapRef.current = { time: now, x: changed.clientX, y: changed.clientY };
+        callbacksRef.current.onTextSelected?.(null);
+
+        if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = window.setTimeout(() => {
+          singleTapTimerRef.current = null;
+          handleTapRatio(ratio);
+        }, 230);
       });
 
+      // Mouse (desktop): resposta imediata sem atraso de toque duplo.
       doc.addEventListener('click', (clickEv: MouseEvent) => {
         const target = clickEv.target as HTMLElement | null;
-        if (target?.closest('a')) return;
-        // Ignora click residual logo após seleção, swipe ou virada de página recém-concluída (Item 9).
+        if (target?.closest('a[href]')) return;
         const now = performance.now();
+        if (now - lastTouchHandledAtRef.current < 480) return;
         if (now - lastSelectionAtRef.current < 320) return;
         if (now - lastTouchDragAtRef.current < 380) return;
-        if (now - lastRelocateAtRef.current < 420) return;
         const selection = doc.defaultView?.getSelection()?.toString() ?? '';
         if (selection.trim().length > 0) return;
 
         callbacksRef.current.onTextSelected?.(null);
 
-        // Usa a coordenada capturada antes do deslocamento (Item 9) ou recalcula contra o host visível.
         const hostRect = hostRef.current?.getBoundingClientRect();
         const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect();
-        const ratio =
-          touchStartRatio !== null
-            ? touchStartRatio
-            : computeVisibleTapRatio(
-                clickEv.clientX,
-                frameRect?.left ?? 0,
-                hostRect?.left ?? 0,
-                hostRect?.width || window.innerWidth,
-              );
-        touchStartRatio = null;
-
-        if (ratio < 0.25) callbacksRef.current.onSideTap('left');
-        else if (ratio > 0.75) callbacksRef.current.onSideTap('right');
-        else callbacksRef.current.onCenterTap();
+        const ratio = computeVisibleTapRatio(
+          clickEv.clientX,
+          frameRect?.left ?? 0,
+          hostRect?.left ?? 0,
+          hostRect?.width || window.innerWidth,
+        );
+        handleTapRatio(ratio);
       });
     };
 
@@ -590,6 +797,12 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         await view.open(foliateBook);
         if (cancelled) return;
 
+        const rawToc = view.book.toc ?? [];
+        const totalToc = Math.max(1, countTocNodes(rawToc));
+        const mappedToc = mapTocItems(rawToc, { idx: 0 }, totalToc);
+        flatTocRef.current = flattenToc(mappedToc);
+        tocSpanMapRef.current = buildTocSpanMap(view, flatTocRef.current);
+
         view.renderer.setAttribute('flow', flowMode === 'scrolled' ? 'scrolled' : 'paginated');
         view.renderer.setAttribute('max-column-count', doublePage ? '2' : '1');
         if (prefs.pageTurnAnimation && !systemReduced) {
@@ -599,7 +812,6 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         }
         view.renderer.setStyles?.(buildReflowCss(palette, prefs));
 
-        // Restaura posição com fallback seguro (essencial para MOBI6 quando CFI muda).
         let restored = false;
         if (initialLocator && initialLocator.startsWith('epubcfi(')) {
           try {
@@ -632,12 +844,9 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
           }
         }
 
-        const rawToc = view.book.toc ?? [];
-        const totalToc = Math.max(1, countTocNodes(rawToc));
-        const mappedToc = mapTocItems(rawToc, { idx: 0 }, totalToc);
-        flatTocRef.current = flattenToc(mappedToc);
         callbacksRef.current.onTocLoaded(mappedToc);
         setLoading(false);
+        recordPerf({ openMs: Math.round(performance.now() - openStart) });
       } catch (err) {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -652,6 +861,14 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       if (inkRevealTimerRef.current !== null) {
         window.clearTimeout(inkRevealTimerRef.current);
         inkRevealTimerRef.current = null;
+      }
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      if (turnPulseTimerRef.current !== null) {
+        window.clearTimeout(turnPulseTimerRef.current);
+        turnPulseTimerRef.current = null;
       }
       view.removeEventListener('relocate', handleRelocate);
       view.removeEventListener('load', handleLoad);
@@ -671,6 +888,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       txtBookRef.current?.destroy();
       txtBookRef.current = null;
       viewRef.current = null;
+      activeDocRef.current = null;
       host.innerHTML = '';
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -720,7 +938,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     view.renderer.setStyles?.(buildReflowCss(palette, prefs));
   }, [palette, prefs, flowMode, doublePage, systemReduced]);
 
-  // Re-alinha colunas/zonas de toque após rotação de tela no Android (Item 9).
+  // Re-alinha colunas/zonas de toque e âncoras após rotação de tela no Android.
   useEffect(() => {
     const onOrientation = () => {
       window.setTimeout(() => {
@@ -728,17 +946,64 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         if (view?.renderer) {
           view.renderer.setStyles?.(buildReflowCss(palette, prefs));
         }
-      }, 120);
+        if (view && activeDocRef.current) {
+          sameSectionBoundsRef.current = measureSameSectionAnchors(
+            view,
+            activeDocRef.current.doc,
+            activeDocRef.current.index,
+            flatTocRef.current,
+            tocSpanMapRef.current,
+          );
+        }
+      }, 150);
     };
     window.addEventListener('orientationchange', onOrientation);
     return () => window.removeEventListener('orientationchange', onOrientation);
   }, [palette, prefs]);
 
+  // Captura toques/cliques nas margens externas fora do iframe (Item 14).
+  const handleHostClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('a[href]')) return;
+    const now = performance.now();
+    if (now - lastTouchHandledAtRef.current < 480) return;
+    if (now - lastSelectionAtRef.current < 320) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    handleTapRatio(ratio);
+  };
+
   const isLightThemeBg = computeContrastRatio(palette.bg, '#000000') >= 5;
 
   return (
-    <div className="relative h-full w-full" style={{ backgroundColor: palette.bg }}>
-      <div ref={hostRef} className="h-full w-full" />
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: palette.bg }}
+      onClick={handleHostClick}
+    >
+      <div
+        ref={hostRef}
+        className={`h-full w-full ${
+          turnPulse
+            ? turnPulse.dir === 'next'
+              ? 'leitor-reflow-turn-next'
+              : 'leitor-reflow-turn-prev'
+            : ''
+        }`}
+        key={undefined}
+      />
+
+      {/* Sombra direcional leve sincronizada com a virada em MOBI/AZW3/EPUB (Item 12) */}
+      {turnPulse && (
+        <div
+          key={turnPulse.seq}
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 z-10 ${
+            turnPulse.dir === 'next' ? 'leitor-reflow-shadow-next' : 'leitor-reflow-shadow-prev'
+          }`}
+        />
+      )}
+
       {tempOverlayColor && (
         <div
           aria-hidden="true"

@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::cache::covers::CoverCache;
 use crate::db::{now_millis, Database, DbError, LATEST_SCHEMA_VERSION};
 use crate::fs_platform::{is_supported_extension, open_source_file};
+use crate::importer::{fast_file_hash_from_file, full_file_hash_from_file};
 use crate::security::archive_guard::{
     read_bounded, validate_entry_path, validate_entry_size, ArchiveGuardError,
 };
@@ -42,12 +43,24 @@ pub enum BackupError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BackupFileWarning {
+    pub book_id: String,
+    pub file_name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupBookEntry {
     pub book_id: String,
     pub zip_path: String,
     pub file_name: String,
     pub format: String,
     pub content_hash: String,
+    #[serde(default)]
+    pub file_size: u64,
+    #[serde(default)]
+    pub full_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +90,7 @@ pub struct BackupExportSummary {
     pub included_books_count: usize,
     pub annotations_count: usize,
     pub covers_count: usize,
+    pub failed_books: Vec<BackupFileWarning>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,6 +103,8 @@ pub struct BackupRestoreSummary {
     pub annotations_count: usize,
     pub covers_restored: usize,
     pub missing_books_count: usize,
+    pub skipped_corrupt_files: usize,
+    pub warnings: Vec<BackupFileWarning>,
     pub schema_version: i64,
 }
 
@@ -144,6 +160,37 @@ fn sanitize_extension(raw: &str) -> Option<String> {
     }
 }
 
+fn is_blake3_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn replace_file_atomically(tmp_path: &Path, target_path: &Path) -> Result<(), std::io::Error> {
+    if fs::rename(tmp_path, target_path).is_ok() {
+        return Ok(());
+    }
+    // No Windows, rename não substitui destino existente: troca segura com backup .bak.
+    let backup_path = target_path.with_extension("restore_prev_bak");
+    let had_existing = target_path.exists();
+    if had_existing {
+        let _ = fs::remove_file(&backup_path);
+        fs::rename(target_path, &backup_path)?;
+    }
+    match fs::rename(tmp_path, target_path) {
+        Ok(()) => {
+            if had_existing {
+                let _ = fs::remove_file(&backup_path);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if had_existing && backup_path.exists() {
+                let _ = fs::rename(&backup_path, target_path);
+            }
+            Err(err)
+        }
+    }
+}
+
 /// Exporta banco SQLite consistente (`VACUUM INTO`), configurações/aparências, capas WebP
 /// e, opcionalmente (`include_books = true`), cópia em streaming de cada obra disponível.
 pub fn export_backup_zip(
@@ -190,27 +237,111 @@ pub fn export_backup_zip(
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
     let mut book_entries: Vec<BackupBookEntry> = Vec::new();
+    let mut failed_books: Vec<BackupFileWarning> = Vec::new();
     if include_books {
         let books = db.list_books_for_backup()?;
         for book in books {
             let Some(safe_id) = sanitize_book_id(&book.id) else {
+                failed_books.push(BackupFileWarning {
+                    book_id: book.id,
+                    file_name: book.file_name,
+                    reason: "Identificador de obra inválido.".to_string(),
+                });
                 continue;
             };
             let Some(safe_ext) = sanitize_extension(&book.format) else {
+                failed_books.push(BackupFileWarning {
+                    book_id: book.id,
+                    file_name: book.file_name,
+                    reason: format!("Formato não suportado para backup: {}", book.format),
+                });
                 continue;
             };
-            let Ok(mut src_file) = open_source_file(app, &book.source_uri) else {
-                continue;
+            let mut src_file = match open_source_file(app, &book.source_uri) {
+                Ok(f) => f,
+                Err(e) => {
+                    failed_books.push(BackupFileWarning {
+                        book_id: safe_id,
+                        file_name: book.file_name,
+                        reason: format!("Arquivo inacessível: {e}"),
+                    });
+                    continue;
+                }
             };
+
+            let staged_path = tmp.path.join(format!("export_{safe_id}.{safe_ext}"));
+            let stage_res: Result<(u64, String, String), String> = (|| {
+                src_file
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|e| format!("Falha ao posicionar leitura no início: {e}"))?;
+                let mut staged_out =
+                    File::create(&staged_path).map_err(|e| format!("Falha ao criar staging: {e}"))?;
+                let written = std::io::copy(&mut src_file, &mut staged_out)
+                    .map_err(|e| format!("Falha ao copiar arquivo para backup: {e}"))?;
+                staged_out
+                    .flush()
+                    .and_then(|_| staged_out.sync_all())
+                    .map_err(|e| format!("Falha ao sincronizar staging: {e}"))?;
+                drop(staged_out);
+
+                if written == 0 {
+                    return Err("Arquivo está vazio (0 bytes) e não foi incluído.".to_string());
+                }
+                if written > MAX_BOOK_FILE_BYTES {
+                    return Err("Arquivo excede o limite de 2 GB por obra.".to_string());
+                }
+
+                let mut verify_file =
+                    File::open(&staged_path).map_err(|e| format!("Falha ao reabrir staging: {e}"))?;
+                let (fast_hash, fast_size) = fast_file_hash_from_file(&mut verify_file)?;
+                if fast_size != written {
+                    return Err("Tamanho inconsistente após cópia de staging.".to_string());
+                }
+                if is_blake3_hex(&book.content_hash) && fast_hash != book.content_hash {
+                    return Err(
+                        "Hash do arquivo diverge da biblioteca (possível leitura incompleta ou arquivo alterado)."
+                            .to_string(),
+                    );
+                }
+                let full_hash = full_file_hash_from_file(&mut verify_file)?;
+                Ok((written, fast_hash, full_hash))
+            })();
+
+            let (written, _fast_hash, full_hash) = match stage_res {
+                Ok(v) => v,
+                Err(reason) => {
+                    let _ = fs::remove_file(&staged_path);
+                    failed_books.push(BackupFileWarning {
+                        book_id: safe_id,
+                        file_name: book.file_name,
+                        reason,
+                    });
+                    continue;
+                }
+            };
+
             let zip_path = format!("books/{safe_id}.{safe_ext}");
+            let mut staged_reader = File::open(&staged_path)?;
             writer.start_file(&zip_path, stored)?;
-            std::io::copy(&mut src_file, &mut writer)?;
+            let copied_to_zip = std::io::copy(&mut staged_reader, &mut writer)?;
+            drop(staged_reader);
+            let _ = fs::remove_file(&staged_path);
+
+            if copied_to_zip != written {
+                return Err(BackupError::Invalid(format!(
+                    "Cópia incompleta de '{}' para o ZIP ({copied_to_zip} de {written} bytes).",
+                    book.file_name
+                )));
+            }
+
             book_entries.push(BackupBookEntry {
                 book_id: safe_id,
                 zip_path,
                 file_name: book.file_name,
                 format: safe_ext,
                 content_hash: book.content_hash,
+                file_size: written,
+                full_hash: Some(full_hash),
             });
         }
     }
@@ -251,7 +382,10 @@ pub fn export_backup_zip(
         writer.write_all(&bytes)?;
     }
 
-    writer.finish()?;
+    let mut inner_file = writer.finish()?;
+    inner_file.flush()?;
+    inner_file.sync_all()?;
+    drop(inner_file);
 
     let size_bytes = fs::metadata(target_zip)?.len();
     Ok(BackupExportSummary {
@@ -262,6 +396,7 @@ pub fn export_backup_zip(
         included_books_count,
         annotations_count,
         covers_count: cover_files.len(),
+        failed_books,
     })
 }
 
@@ -366,8 +501,11 @@ pub fn restore_backup_zip(
         covers_restored += 1;
     }
 
-    // Extrai obras incluídas no backup para <data_dir>/books/ em streaming
+    // Extrai obras incluídas no backup para <data_dir>/books/ em streaming com validação
+    // de tamanho (> 0) e hash BLAKE3 antes de substituir qualquer arquivo válido existente.
     let mut books_files_restored = 0usize;
+    let mut skipped_corrupt_files = 0usize;
+    let mut warnings: Vec<BackupFileWarning> = Vec::new();
     if !book_zip_indices.is_empty() {
         let books_dir = data_dir.join("books");
         fs::create_dir_all(&books_dir)?;
@@ -414,18 +552,87 @@ pub fn restore_backup_zip(
             };
 
             let target_path = books_dir.join(format!("{book_id}.{ext}"));
+            let tmp_target = books_dir.join(format!(".{book_id}.{ext}.restore.tmp"));
             let entry = archive.by_index(idx)?;
+            let declared_size = entry.size();
+            if declared_size == 0 {
+                skipped_corrupt_files += 1;
+                warnings.push(BackupFileWarning {
+                    book_id,
+                    file_name,
+                    reason: "Arquivo no backup está vazio (0 bytes). Nenhum arquivo válido foi substituído.".to_string(),
+                });
+                continue;
+            }
+
             let mut limited = entry.take(MAX_BOOK_FILE_BYTES + 1);
-            let mut out_file = File::create(&target_path)?;
+            let mut out_file = File::create(&tmp_target)?;
             let written = std::io::copy(&mut limited, &mut out_file)?;
+            out_file.flush()?;
+            out_file.sync_all()?;
             drop(out_file);
+
             if written > MAX_BOOK_FILE_BYTES {
-                let _ = fs::remove_file(&target_path);
+                let _ = fs::remove_file(&tmp_target);
                 return Err(BackupError::Invalid(format!(
                     "Arquivo de obra no backup excede o limite de 2 GB: {safe_name}"
                 )));
             }
 
+            let validation_err = (|| -> Option<String> {
+                if written == 0 {
+                    return Some("Extração resultou em arquivo vazio (0 bytes).".to_string());
+                }
+                if let Some(meta) = entry_meta {
+                    if meta.file_size > 0 && written != meta.file_size {
+                        return Some(format!(
+                            "Tamanho extraído ({written} bytes) diverge do manifesto ({} bytes).",
+                            meta.file_size
+                        ));
+                    }
+                    let mut check_file = match File::open(&tmp_target) {
+                        Ok(f) => f,
+                        Err(e) => return Some(format!("Falha ao verificar arquivo restaurado: {e}")),
+                    };
+                    if let Some(expected_full) = meta.full_hash.as_deref() {
+                        match full_file_hash_from_file(&mut check_file) {
+                            Ok(actual_full) if actual_full != expected_full => {
+                                return Some(
+                                    "Hash completo BLAKE3 diverge do manifesto (arquivo corrompido)."
+                                        .to_string(),
+                                );
+                            }
+                            Err(e) => return Some(format!("Falha ao calcular hash: {e}")),
+                            _ => {}
+                        }
+                    } else if is_blake3_hex(&meta.content_hash) {
+                        match fast_file_hash_from_file(&mut check_file) {
+                            Ok((actual_fast, _)) if actual_fast != meta.content_hash => {
+                                return Some(
+                                    "Hash rápido BLAKE3 diverge da obra registrada (arquivo corrompido)."
+                                        .to_string(),
+                                );
+                            }
+                            Err(e) => return Some(format!("Falha ao calcular hash: {e}")),
+                            _ => {}
+                        }
+                    }
+                }
+                None
+            })();
+
+            if let Some(reason) = validation_err {
+                let _ = fs::remove_file(&tmp_target);
+                skipped_corrupt_files += 1;
+                warnings.push(BackupFileWarning {
+                    book_id,
+                    file_name,
+                    reason,
+                });
+                continue;
+            }
+
+            replace_file_atomically(&tmp_target, &target_path)?;
             let target_str = target_path.to_string_lossy().into_owned();
             let _ = db.update_restored_internal_book(&book_id, &target_str, &file_name, written);
             books_files_restored += 1;
@@ -437,12 +644,18 @@ pub fn restore_backup_zip(
     if !existing_local_by_hash.is_empty() {
         if let Ok(restored_books) = db.list_books_for_backup() {
             for b in restored_books {
-                if b.is_internal_copy && Path::new(&b.source_uri).exists() {
+                if b.is_internal_copy
+                    && fs::metadata(&b.source_uri)
+                        .map(|m| m.is_file() && m.len() > 0)
+                        .unwrap_or(false)
+                {
                     continue;
                 }
                 let local_exists = !b.source_uri.starts_with("content://")
                     && !b.source_uri.trim_start().starts_with('{')
-                    && Path::new(&b.source_uri).exists();
+                    && fs::metadata(&b.source_uri)
+                        .map(|m| m.is_file() && m.len() > 0)
+                        .unwrap_or(false);
                 if local_exists {
                     continue;
                 }
@@ -478,6 +691,8 @@ pub fn restore_backup_zip(
         annotations_count,
         covers_restored,
         missing_books_count,
+        skipped_corrupt_files,
+        warnings,
         schema_version,
     })
 }
@@ -685,5 +900,170 @@ mod tests {
 
         let existing = db.get_book_source(&book.id).expect("still intact");
         assert_eq!(existing.title, "Livro Seguro");
+    }
+
+    #[test]
+    fn roundtrip_with_books_all_9_formats_preserves_size_and_hash() {
+        let src_dir = tempfile::tempdir().expect("src dir");
+        let dst_dir = tempfile::tempdir().expect("dst dir");
+        let zip_path = src_dir.path().join("all-formats.zip");
+
+        let src_db = Database::open_file(&src_dir.path().join("leitor.db")).expect("src db");
+        let src_covers = CoverCache::new(src_dir.path().join("covers")).expect("src covers");
+
+        let formats = [
+            ("epub", "book", "reflowable"),
+            ("pdf", "book", "fixed"),
+            ("mobi", "book", "reflowable"),
+            ("azw3", "book", "reflowable"),
+            ("fb2", "book", "reflowable"),
+            ("txt", "book", "reflowable"),
+            ("cbz", "comic", "comic"),
+            ("cbr", "comic", "comic"),
+            ("cb7", "comic", "comic"),
+        ];
+
+        let mut expected = Vec::new();
+        for (idx, (ext, media_type, layout_type)) in formats.iter().enumerate() {
+            let file_name = format!("obra_{idx}.{ext}");
+            let path = src_dir.path().join(&file_name);
+            let payload = format!("%PDF-1.7 conteúdo válido #{idx} formato {ext}").into_bytes();
+            fs::write(&path, &payload).expect("write book");
+            let mut f = File::open(&path).expect("open book");
+            let (fast_hash, size) = fast_file_hash_from_file(&mut f).expect("fast hash");
+            let full_hash = full_file_hash_from_file(&mut f).expect("full hash");
+
+            let mut input = sample_book(path.to_str().unwrap(), &fast_hash, &format!("Obra {ext}"));
+            input.format = (*ext).to_string();
+            input.media_type = (*media_type).to_string();
+            input.layout_type = (*layout_type).to_string();
+            input.file_name = file_name;
+            input.file_size = size;
+            let (book, _) = src_db.register_or_get_book(&input).expect("register");
+            expected.push((book.id, payload, full_hash));
+        }
+
+        let exported =
+            export_backup_zip(None, &src_db, &src_covers, &zip_path, true).expect("export all");
+        assert_eq!(exported.included_books_count, 9);
+        assert!(exported.failed_books.is_empty());
+
+        let dst_db = Database::open_file(&dst_dir.path().join("leitor.db")).expect("dst db");
+        let dst_covers = CoverCache::new(dst_dir.path().join("covers")).expect("dst covers");
+        let restored =
+            restore_backup_zip(None, &dst_db, &dst_covers, dst_dir.path(), &zip_path)
+                .expect("restore all");
+
+        assert_eq!(restored.books_files_restored, 9);
+        assert_eq!(restored.missing_books_count, 0);
+        assert_eq!(restored.skipped_corrupt_files, 0);
+        assert!(restored.warnings.is_empty());
+
+        for (id, payload, expected_full_hash) in expected {
+            let details = dst_db.get_book_details(&id).expect("details");
+            assert_eq!(details.book.file_status, "available");
+            assert_eq!(details.book.file_size, payload.len() as u64);
+            let mut rf = File::open(&details.book.source_uri).expect("open restored");
+            let actual_full_hash = full_file_hash_from_file(&mut rf).expect("hash restored");
+            assert_eq!(actual_full_hash, expected_full_hash);
+        }
+    }
+
+    #[test]
+    fn restore_skips_zero_byte_entry_without_overwriting_valid_file() {
+        let src_dir = tempfile::tempdir().expect("src dir");
+        let dst_dir = tempfile::tempdir().expect("dst dir");
+        let bad_zip = src_dir.path().join("corrupt.zip");
+
+        let db = Database::open_file(&dst_dir.path().join("leitor.db")).expect("db");
+        let covers = CoverCache::new(dst_dir.path().join("covers")).expect("covers");
+
+        let mut input = sample_book("/origem/livro.pdf", "hash-keep-valid", "PDF Válido");
+        input.format = "pdf".to_string();
+        input.layout_type = "fixed".to_string();
+        input.file_name = "livro.pdf".to_string();
+        let (book, _) = db.register_or_get_book(&input).expect("insert");
+
+        // Simula arquivo interno válido já existente no dispositivo de destino
+        let books_dir = dst_dir.path().join("books");
+        fs::create_dir_all(&books_dir).expect("mkdir books");
+        let existing_internal = books_dir.join(format!("{}.pdf", book.id));
+        let valid_bytes = b"%PDF-1.7 valido existente que nunca pode ser apagado";
+        fs::write(&existing_internal, valid_bytes).expect("write existing");
+
+        let snap_db = src_dir.path().join("leitor.db");
+        db.export_snapshot(&snap_db).expect("snapshot");
+
+        let manifest = BackupManifest {
+            schema_version: LATEST_SCHEMA_VERSION,
+            app_version: "0.5.0".to_string(),
+            created_at: now_millis(),
+            includes_book_files: true,
+            books_count: 1,
+            included_books_count: 1,
+            annotations_count: 0,
+            covers_count: 0,
+            warning: BACKUP_WARNING_WITH_BOOKS.to_string(),
+            book_entries: vec![BackupBookEntry {
+                book_id: book.id.clone(),
+                zip_path: format!("books/{}.pdf", book.id),
+                file_name: "livro.pdf".to_string(),
+                format: "pdf".to_string(),
+                content_hash: "hash-keep-valid".to_string(),
+                file_size: valid_bytes.len() as u64,
+                full_hash: None,
+            }],
+        };
+
+        {
+            let mut writer = ZipWriter::new(File::create(&bad_zip).expect("create bad zip"));
+            writer
+                .start_file("manifest.json", SimpleFileOptions::default())
+                .expect("manifest");
+            writer
+                .write_all(&serde_json::to_vec(&manifest).expect("json"))
+                .expect("write manifest");
+            writer
+                .start_file("leitor.db", SimpleFileOptions::default())
+                .expect("db");
+            writer
+                .write_all(&fs::read(&snap_db).expect("read snap"))
+                .expect("write db");
+            // Entrada vazia (0 bytes)!
+            writer
+                .start_file(format!("books/{}.pdf", book.id), SimpleFileOptions::default())
+                .expect("empty pdf");
+            writer.finish().expect("finish");
+        }
+
+        let summary =
+            restore_backup_zip(None, &db, &covers, dst_dir.path(), &bad_zip).expect("restore");
+        assert_eq!(summary.books_files_restored, 0);
+        assert_eq!(summary.skipped_corrupt_files, 1);
+        assert_eq!(summary.warnings.len(), 1);
+        assert!(summary.warnings[0].reason.contains("vazio"));
+        // O arquivo válido já existente NÃO foi sobrescrito!
+        assert_eq!(fs::read(&existing_internal).expect("still valid"), valid_bytes);
+    }
+
+    #[test]
+    fn export_skips_empty_book_file_and_reports_warning() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = Database::open_file(&dir.path().join("leitor.db")).expect("db");
+        let covers = CoverCache::new(dir.path().join("covers")).expect("covers");
+        let empty_pdf = dir.path().join("vazio.pdf");
+        fs::write(&empty_pdf, b"").expect("write empty");
+
+        let mut input = sample_book(empty_pdf.to_str().unwrap(), "hash-empty-1", "PDF Vazio");
+        input.format = "pdf".to_string();
+        input.file_name = "vazio.pdf".to_string();
+        input.file_size = 0;
+        db.register_or_get_book(&input).expect("insert");
+
+        let zip_path = dir.path().join("export-skip-empty.zip");
+        let summary = export_backup_zip(None, &db, &covers, &zip_path, true).expect("export");
+        assert_eq!(summary.included_books_count, 0);
+        assert_eq!(summary.failed_books.len(), 1);
+        assert!(summary.failed_books[0].reason.contains("vazio"));
     }
 }

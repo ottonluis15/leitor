@@ -3,7 +3,9 @@ import {
   computeChapterProgressByPage,
   computeComicImageDimensions,
   computePdfContinuousWidth,
+  computeReflowChapterProgress,
   computeTargetPageWidth,
+  computeTocItemEndPage,
   formatPdfContinuousLocator,
   parsePdfLocator,
 } from '../readerProgress';
@@ -86,5 +88,41 @@ describe('readerProgress extended (Itens 4, 7, 12, 13, 14)', () => {
     expect(res.next?.label).toBe('Cap 2.1');
     // Cap 2 vai de 11..15 (5 páginas); na pág 13 está na 3ª -> 60%
     expect(res.progress).toBe(60);
+
+    // Nó pai respeita hierarquia (Cap 2 vai até 20, sem truncar em Cap 2.1)
+    expect(computeTocItemEndPage(toc, toc[1]!, 30, false)).toBe(20);
+
+    // Modo contínuo com intraPageRatio
+    const cont = computeChapterProgressByPage(toc, 11, 30, 0.5);
+    expect(cont.progress).toBe(10); // (0 + 0.5) / 5 = 10%
+  });
+
+  it('calcula porcentagem real dentro do capítulo para refluíveis (EPUB, MOBI6, multi-seção)', () => {
+    // MOBI6: múltiplos capítulos dentro da mesma seção (0.2..0.6)
+    expect(
+      computeReflowChapterProgress({
+        bookFraction: 0.4,
+        chapterStartFraction: 0.2,
+        chapterEndFraction: 0.6,
+      }),
+    ).toBe(50);
+
+    // Capítulo multi-seção (seções 1..2 de 4, pesos 0, 0.2, 0.5, 0.8, 1.0)
+    expect(
+      computeReflowChapterProgress({
+        bookFraction: 0.5,
+        chapterStartSection: 1,
+        chapterEndSection: 2,
+        sectionFractions: [0, 0.2, 0.5, 0.8, 1.0],
+      }),
+    ).toBe(50);
+
+    // 1 capítulo = 1 seção (página 3 de 10 -> 30%)
+    expect(
+      computeReflowChapterProgress({
+        bookFraction: 0.5,
+        sectionPages: { current: 3, total: 10 },
+      }),
+    ).toBe(30);
   });
 });

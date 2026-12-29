@@ -2,6 +2,36 @@
 
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 
+## [0.5.0] - 2026-12-29
+
+### Adicionado
+- **Validação de integridade no backup e restauração:** cada obra exportada ou restaurada passa por arquivo temporário de staging com checagem de tamanho (`> 0` bytes) e hash BLAKE3 (rápido e completo), além de `flush`/`sync_all` nos fluxos Android SAF. Falhas geram avisos detalhados por obra na tela de Ajustes e arquivos vazios/corrompidos nunca sobrescrevem um arquivo válido existente.
+- **Cabeçalho `X-Leitor-File-Size` e fallback `Range: bytes=0-0`:** proteção contra WebViews Android que devolvem `Content-Length: 0` em respostas `HEAD`, mais retorno `422` com mensagem clara para arquivos realmente vazios (`0` bytes).
+- **Preferência "Páginas carregadas por vez":** controle segmentado `1`, `2`, `3`, `4` ou `5` (padrão `3`) em Ajustes e no painel de Aparência do leitor; em página dupla o par completo é sempre mantido.
+- **Animação de livro real em página dupla:** folha girando a partir da lombada central com frente (`0°–90°`), verso desespelhado (`90°–180°`), sombra na lombada e sombra projetada nos dois sentidos de leitura (LTR e RTL).
+- **Isolamento de páginas horizontais em página dupla:** páginas com largura maior que altura aparecem sozinhas (`spreadLayout.ts`) sem desalinhar os pares seguintes.
+- **Zoom por `Ctrl + rolagem` no PC:** amplia/reduz continuamente o conteúdo centrado no cursor (ou tamanho de fonte em livros refluíveis) sem ampliar a interface.
+- **Miniaturas leves (`book://thumb/`) e grade virtualizada:** nova rota de miniaturas redimensionadas em cache LRU no Rust (`240×360` JPEG) e virtualização com `@tanstack/react-virtual` na aba Páginas (removendo o limite de 300 páginas).
+- **Carregamento tardio (lazy loading) e monitor de desempenho:** rotas principais e os 3 motores de leitura carregados sob demanda (`React.lazy` + `Suspense`), além de toggle opcional **Monitor de desempenho** em Ajustes → Sobre e Diagnóstico (FPS, abertura, renderização, cache, DOM e RAM JS).
+- **Tooltips abaixo dos botões no PC (`ActionTooltip`):** exibe `"Nome (Atalho)"` abaixo de cada botão ao passar o mouse ou focar via teclado (sem disparar em touch) na barra do leitor, barra de desenho, navegação desktop/tablet e painéis laterais.
+- **VersionCode Android explícito:** incrementado para `5000` em `src-tauri/tauri.conf.json`.
+
+### Alterado
+- **Zoom padrão 100% = página inteira ajustada à tela:** tanto PDF quanto HQ/mangá abrem por padrão no modo **Tela** (`fitMode: 'height'`), contendo a página inteira (ou o par duplo completo) em largura e altura sem corte.
+- **Pool de threads no protocolo `book://`:** trocado `std::thread::spawn` por `tauri::async_runtime::spawn_blocking`.
+- **Orçamento de memória GPU em PDF:** teto de megapixels adaptativo (`4 MP` touch / `8 MP` desktop), liberação explícita de canvases fora da janela (`width = 0; height = 0` + `page.cleanup()`) no LRU e no modo contínuo, remoção de `toDataURL` síncrono no render principal (substituído por `canvas.toBlob` assíncrono) e fila serializada de miniaturas.
+
+### Corrigido
+- **PDFs com erro "file is empty, i.e. its size is zero bytes" após backup/restauração:** corrigidos o staging/validação na exportação/restauração, o `reconcile_local_file_availability` (exige tamanho `> 0`) e a leitura do tamanho real no `PdfEngine` via `X-Leitor-File-Size` + fallback `Range: bytes=0-0`.
+- **Tela vazia, página única ou página menor/deslocada ao virar em página dupla:** commit atômico (double-buffer) em `ComicEngine` e `PdfEngine` mantendo o spread atual visível até todas as páginas de destino estarem decodificadas/renderizadas.
+- **Arraste em HQ sem conflito com zoom:** em zoom 100% sem overflow horizontal, arrastar avança/volta mesmo com animação desativada; com zoom ou overflow horizontal, arrastar faz pan 2D; segundo dedo cancela a virada imediatamente.
+- **Pinça contínua sem saltos no Android:** coordenadas medidas em relação ao `contentRef`, prevenção de zoom nativo em multi-touch e limpeza do `transform` GPU apenas no `useLayoutEffect` após o novo zoom atualizar o DOM.
+- **Toque duplo sem piscar a barra de ferramentas:** atraso cancelável (`240 ms`) no toque simples em touch/pen em PDF, HQ e livros refluíveis (cliques de mouse continuam imediatos).
+- **MOBI e AZW3 (toques ignorados, centro, laterais e animação):** corrigido o `paginator.js` do `foliate-js` para nunca chamar `snap()` em toque parado (que disparava `relocate` falso e bloqueava cliques), adicionada deadzone de `10 px` no arraste, captura direta no `touchend` + margens fora do iframe no `ReflowEngine` e animação direcional suave com sombra em viradas (inclusive entre capítulos).
+- **Porcentagem `"x% do cap."` imprecisa:** corrigido o cálculo em refluíveis (`computeReflowChapterProgress` cobrindo capítulos na mesma seção como MOBI6, multi-seção e seção única via `sectionFraction`/`sectionPages`) e em PDF (hierarquia real de subcapítulos em `computeTocItemEndPage` e offset vertical `intraPageRatio` no modo contínuo).
+
+---
+
 ## [0.4.0] - 2026-12-26
 
 ### Adicionado

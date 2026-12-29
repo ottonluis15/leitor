@@ -32,7 +32,7 @@ fn with_cors(mut builder: http::response::Builder) -> http::response::Builder {
         .header(ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
         .header(
             ACCESS_CONTROL_EXPOSE_HEADERS,
-            "Accept-Ranges, Content-Range, Content-Length, X-Leitor-Sanitized",
+            "Accept-Ranges, Content-Range, Content-Length, X-Leitor-File-Size, X-Leitor-Sanitized",
         );
     builder
 }
@@ -150,6 +150,21 @@ pub fn handle_book_request(
                 page_index,
             )
         }
+        "thumb" => {
+            let page_index: usize = match rest.parse() {
+                Ok(i) => i,
+                Err(_) => return error_response(StatusCode::BAD_REQUEST, "Índice de miniatura inválido."),
+            };
+            handle_comic_thumb(
+                &app,
+                &state,
+                &book.id,
+                &book.content_hash,
+                &book.source_uri,
+                &book.format,
+                page_index,
+            )
+        }
         "cover" => handle_book_cover(&state, book.cover_hash.as_deref(), rest),
         _ => error_response(StatusCode::NOT_FOUND, "Rota book:// desconhecida."),
     }
@@ -196,6 +211,13 @@ fn handle_raw_stream(
         Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
+    if file_len == 0 {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Arquivo vazio (0 bytes). Reimporte o arquivo ou restaure um backup íntegro.",
+        );
+    }
+
     let content_type = mime_for_raw_format(format);
     let range_header = request
         .headers()
@@ -234,6 +256,7 @@ fn handle_raw_stream(
                 .header(CONTENT_TYPE, content_type)
                 .header(ACCEPT_RANGES, "bytes")
                 .header(CONTENT_RANGE, format!("bytes {start}-{end}/{file_len}"))
+                .header("X-Leitor-File-Size", file_len.to_string())
                 .header(CONTENT_LENGTH, length.to_string())
                 .body(body)
                 .unwrap_or_else(|_| Response::new(Vec::new()));
@@ -265,6 +288,7 @@ fn handle_raw_stream(
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, content_type)
         .header(ACCEPT_RANGES, "bytes")
+        .header("X-Leitor-File-Size", file_len.to_string())
         .header(CONTENT_LENGTH, file_len.to_string())
         .body(body)
         .unwrap_or_else(|_| Response::new(Vec::new()))
@@ -393,6 +417,90 @@ fn handle_comic_page(
             &format!("Falha ao extrair página {page_index} de {book_id}: {e}"),
         ),
     }
+}
+
+fn handle_comic_thumb(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    book_id: &str,
+    content_hash: &str,
+    source_uri: &str,
+    format: &str,
+    page_index: usize,
+) -> Response<Vec<u8>> {
+    let thumb_key = format!("comic_thumb:{content_hash}:page:{page_index}");
+    if let Ok(Some(cached)) = state.page_cache.get(&thumb_key) {
+        return with_cors(Response::builder())
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, sniff_image_mime(&cached))
+            .header(CACHE_CONTROL, "public, max-age=604800")
+            .header("X-Leitor-Cache", "HIT")
+            .header(CONTENT_LENGTH, cached.len().to_string())
+            .body(cached)
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    }
+
+    let page_key = format!("comic:{content_hash}:page:{page_index}");
+    let raw_data = if let Ok(Some(cached_page)) = state.page_cache.get(&page_key) {
+        cached_page
+    } else {
+        let file = match open_source_file(Some(app), source_uri) {
+            Ok(f) => f,
+            Err(e) => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    &format!("Arquivo original inacessível para {book_id}: {e}"),
+                )
+            }
+        };
+        match extract_comic_page_from_file(file, format, page_index) {
+            Ok((_mime, data)) => {
+                let _ = state.page_cache.put(&page_key, &data);
+                data
+            }
+            Err(e) => {
+                return error_response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &format!("Falha ao gerar miniatura {page_index} de {book_id}: {e}"),
+                )
+            }
+        }
+    };
+
+    // Redimensiona para no máx. 240x360 JPEG (~10-25 KB) para o painel de miniaturas no Android.
+    let thumb_bytes = match image::load_from_memory(&raw_data) {
+        Ok(img) => {
+            let resized = img.resize(240, 360, image::imageops::FilterType::Triangle);
+            let rgb = resized.to_rgb8();
+            let mut out = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 78);
+            if enc
+                .encode(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    image::ExtendedColorType::Rgb8,
+                )
+                .is_ok()
+                && !out.is_empty()
+            {
+                let _ = state.page_cache.put(&thumb_key, &out);
+                out
+            } else {
+                raw_data
+            }
+        }
+        Err(_) => raw_data,
+    };
+
+    with_cors(Response::builder())
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, sniff_image_mime(&thumb_bytes))
+        .header(CACHE_CONTROL, "public, max-age=604800")
+        .header("X-Leitor-Cache", "MISS")
+        .header(CONTENT_LENGTH, thumb_bytes.len().to_string())
+        .body(thumb_bytes)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 fn sniff_image_mime(bytes: &[u8]) -> &'static str {

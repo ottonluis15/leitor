@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Minus, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { DrawingPreview } from '@/components/annotations/DrawingPreview';
 import { SavedAppearancesSection } from '@/components/appearance/SavedAppearancesSection';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
@@ -127,14 +128,16 @@ export function ReaderAppearancePanel({
             Anotações ({annotations.length})
           </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fechar painel"
-          className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <ActionTooltip label="Fechar painel" shortcut="Esc">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar painel"
+            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </ActionTooltip>
       </div>
 
       {activeTab === 'annotations' ? (
@@ -371,6 +374,45 @@ export function ReaderAppearancePanel({
             className="h-4 w-4 accent-[var(--accent-solid)]"
           />
         </label>
+
+        {(isPdf || isComic) && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs text-text-muted">Páginas carregadas por vez</span>
+              <span className="text-[11px] tabular-nums text-text-muted">Padrão: 3</span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Páginas carregadas por vez"
+              className="grid grid-cols-5 overflow-hidden rounded-[var(--radius-sm)] border border-border bg-bg"
+            >
+              {([1, 2, 3, 4, 5] as const).map((count, idx) => {
+                const selected = (prefs.pagesLoadedAtOnce ?? 3) === count;
+                return (
+                  <button
+                    key={count}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => void updateReaderPrefs({ pagesLoadedAtOnce: count })}
+                    className={`touch-target text-xs font-medium tabular-nums transition-colors duration-150 ${
+                      idx > 0 ? 'border-l border-border' : ''
+                    } ${
+                      selected
+                        ? 'bg-accent-solid text-on-accent'
+                        : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+                    }`}
+                  >
+                    {count}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-text-muted">
+              Em página dupla o par completo é sempre mantido.
+            </p>
+          </div>
+        )}
       </section>
 
       {/* Tipografia (somente texto refluível) */}
@@ -557,22 +599,32 @@ export function ReaderAppearancePanel({
             />
           </label>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            {(['height', 'width', 'original'] as ComicFitMode[]).map((fit) => (
-              <button
-                key={fit}
-                type="button"
-                onClick={() => onChangePerBookPrefs({ fitMode: fit })}
-                aria-pressed={(perBookPrefs.fitMode ?? 'height') === fit}
-                className={`touch-target rounded-[var(--radius-sm)] text-xs font-medium ${
-                  (perBookPrefs.fitMode ?? 'height') === fit
-                    ? 'bg-accent-solid text-on-accent'
-                    : 'border border-border bg-bg-elevated'
-                }`}
-              >
-                {fit === 'height' ? 'Altura' : fit === 'width' ? 'Largura' : 'Original'}
-              </button>
-            ))}
+          <div
+            role="radiogroup"
+            aria-label="Ajuste de página"
+            className="grid grid-cols-3 overflow-hidden rounded-[var(--radius-sm)] border border-border bg-bg"
+          >
+            {(['height', 'width', 'original'] as ComicFitMode[]).map((fit, idx) => {
+              const selected = (perBookPrefs.fitMode ?? 'height') === fit;
+              return (
+                <button
+                  key={fit}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => onChangePerBookPrefs({ fitMode: fit })}
+                  className={`touch-target text-xs font-medium transition-colors duration-150 ${
+                    idx > 0 ? 'border-l border-border' : ''
+                  } ${
+                    selected
+                      ? 'bg-accent-solid text-on-accent'
+                      : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+                  }`}
+                >
+                  {fit === 'height' ? 'Tela' : fit === 'width' ? 'Largura' : 'Original'}
+                </button>
+              );
+            })}
           </div>
 
           <label className="block space-y-1">
@@ -612,22 +664,32 @@ export function ReaderAppearancePanel({
               Indisponível em PDF e HQs porque as páginas têm layout fixo ou são imagens.
             </p>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {(['width', 'height', 'original'] as ComicFitMode[]).map((fit) => (
-              <button
-                key={fit}
-                type="button"
-                onClick={() => onChangePerBookPrefs({ fitMode: fit })}
-                aria-pressed={(perBookPrefs.fitMode ?? 'width') === fit}
-                className={`touch-target rounded-[var(--radius-sm)] text-xs font-medium ${
-                  (perBookPrefs.fitMode ?? 'width') === fit
-                    ? 'bg-accent-solid text-on-accent'
-                    : 'border border-border bg-bg-elevated'
-                }`}
-              >
-                {fit === 'width' ? 'Largura' : fit === 'height' ? 'Altura' : 'Original'}
-              </button>
-            ))}
+          <div
+            role="radiogroup"
+            aria-label="Ajuste de página"
+            className="grid grid-cols-3 overflow-hidden rounded-[var(--radius-sm)] border border-border bg-bg"
+          >
+            {(['height', 'width', 'original'] as ComicFitMode[]).map((fit, idx) => {
+              const selected = (perBookPrefs.fitMode ?? 'height') === fit;
+              return (
+                <button
+                  key={fit}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => onChangePerBookPrefs({ fitMode: fit })}
+                  className={`touch-target text-xs font-medium transition-colors duration-150 ${
+                    idx > 0 ? 'border-l border-border' : ''
+                  } ${
+                    selected
+                      ? 'bg-accent-solid text-on-accent'
+                      : 'text-text-muted hover:bg-bg-subtle hover:text-text'
+                  }`}
+                >
+                  {fit === 'height' ? 'Tela' : fit === 'width' ? 'Largura' : 'Original'}
+                </button>
+              );
+            })}
           </div>
           <label className="block space-y-1">
             <span className="text-xs text-text-muted">

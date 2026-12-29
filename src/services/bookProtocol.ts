@@ -52,6 +52,14 @@ export function buildComicPageUrl(
   return `${getBookProtocolBase(platform)}/page/${encodeURIComponent(bookId)}/${pageIndex}`;
 }
 
+export function buildComicThumbUrl(
+  bookId: string,
+  pageIndex: number,
+  platform?: BookPlatform,
+): string {
+  return `${getBookProtocolBase(platform)}/thumb/${encodeURIComponent(bookId)}/${pageIndex}`;
+}
+
 export function buildCoverUrl(
   bookId: string,
   size: CoverSize = 'thumb',

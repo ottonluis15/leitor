@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Bookmark,
   ChevronDown,
@@ -10,8 +11,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ActionTooltip } from '@/components/common/ActionTooltip';
 import type { BookmarkRecord } from '@/types/domain';
-import { flattenToc } from './readerProgress';
+import { computeTocItemEndPage } from './readerProgress';
 import type { ReaderLocation, TocItem } from './readerTypes';
 
 interface ReaderLeftPanelProps {
@@ -49,7 +51,7 @@ function filterTocTree(items: TocItem[], query: string): TocItem[] {
 
 function getChapterProgressForItem(
   item: TocItem,
-  flatWithPages: Array<TocItem & { pageNumber: number }>,
+  toc: TocItem[],
   currentLocation: ReaderLocation | null | undefined,
   totalPages: number | null | undefined,
 ): number | null {
@@ -58,11 +60,8 @@ function getChapterProgressForItem(
   const curPct = currentLocation.percentage;
 
   if (typeof item.pageNumber === 'number' && curPage && totalPages && totalPages > 0) {
-    const idx = flatWithPages.findIndex(
-      (f) => f.href === item.href && f.pageNumber === item.pageNumber,
-    );
-    const next = idx >= 0 && idx + 1 < flatWithPages.length ? flatWithPages[idx + 1] : null;
-    const endPage = next ? Math.max(item.pageNumber, next.pageNumber - 1) : totalPages;
+    // Usa o próximo irmão/tio para não truncar capítulos pai no 1º subcapítulo (Item 16).
+    const endPage = computeTocItemEndPage(toc, item, totalPages, false);
     if (curPage < item.pageNumber) return 0;
     if (curPage > endPage) return 100;
     const span = Math.max(1, endPage - item.pageNumber + 1);
@@ -70,10 +69,10 @@ function getChapterProgressForItem(
   }
 
   if (typeof item.fraction === 'number') {
-    const itemPct = item.fraction * 100;
     if (currentLocation.chapterHref === item.href && typeof currentLocation.chapterProgress === 'number') {
       return Math.round(currentLocation.chapterProgress);
     }
+    const itemPct = item.fraction * 100;
     return curPct >= itemPct ? 100 : 0;
   }
 
@@ -194,17 +193,23 @@ export function ReaderLeftPanel({
   const [pageSearchError, setPageSearchError] = useState<string | null>(null);
   const [locatedPage, setLocatedPage] = useState<number | null>(null);
   const thumbNodesRef = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [previewPage, setPreviewPage] = useState<{ pageNumber: number; src: string | null } | null>(null);
 
-  const flatWithPages = useMemo(
-    () =>
-      flattenToc(toc).filter(
-        (item): item is TocItem & { pageNumber: number } =>
-          typeof item.pageNumber === 'number' && Number.isFinite(item.pageNumber),
-      ),
-    [toc],
-  );
+  const pageCount =
+    totalPages && totalPages > 0
+      ? totalPages
+      : thumbnails && thumbnails.length > 0
+        ? thumbnails.length
+        : 0;
+  const thumbRowCount = Math.ceil(pageCount / 3);
+  const thumbVirtualizer = useVirtualizer({
+    count: tab === 'thumbs' ? thumbRowCount : 0,
+    getScrollElement: () => scrollAreaRef.current,
+    estimateSize: () => 152,
+    overscan: 3,
+  });
 
   // Calcula via useMemo os nós pais que contêm o capítulo ativo (sem setState em effect).
   const autoExpandedKeys = useMemo(() => {
@@ -231,12 +236,6 @@ export function ReaderLeftPanel({
 
   if (!open) return null;
 
-  const pageCount =
-    totalPages && totalPages > 0
-      ? totalPages
-      : thumbnails && thumbnails.length > 0
-        ? thumbnails.length
-        : 0;
   const hasThumbs = Boolean(
     onSelectPage && (pageCount > 0 || (thumbnails && thumbnails.length > 0)),
   );
@@ -272,10 +271,12 @@ export function ReaderLeftPanel({
     }
     setPageSearchError(null);
     setLocatedPage(parsed);
-    const node = thumbNodesRef.current.get(parsed);
-    if (node) {
-      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
+    const targetRow = Math.floor((parsed - 1) / 3);
+    thumbVirtualizer.scrollToIndex(targetRow, { align: 'center', behavior: 'smooth' });
+    window.setTimeout(() => {
+      const node = thumbNodesRef.current.get(parsed);
+      node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
   };
 
   const openThumbPreview = (pageNumber: number) => {
@@ -299,7 +300,7 @@ export function ReaderLeftPanel({
           (currentLocation?.chapterHref && item.href === currentLocation.chapterHref) ||
             (currentLocation?.chapterTitle && item.label === currentLocation.chapterTitle),
         );
-        const progress = getChapterProgressForItem(item, flatWithPages, currentLocation, totalPages);
+        const progress = getChapterProgressForItem(item, toc, currentLocation, totalPages);
 
         return (
           <li key={key}>
@@ -420,17 +421,19 @@ export function ReaderLeftPanel({
               ({bookmarks.length})
             </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar painel"
-            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] hover:bg-bg-subtle"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <ActionTooltip label="Fechar painel" shortcut="Esc">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar painel"
+              className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </ActionTooltip>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3">
+        <div ref={scrollAreaRef} className="flex-1 overflow-y-auto p-3">
           {tab === 'toc' && (
             <div className="space-y-3">
               {toc.length > 0 && (
@@ -495,14 +498,15 @@ export function ReaderLeftPanel({
                       className="h-9 w-full rounded-[var(--radius-md)] border border-border bg-bg-elevated pl-8 pr-2 text-xs text-text placeholder:text-text-muted focus:border-accent"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    aria-label="Localizar miniatura"
-                    title="Localizar na grade"
-                    className="touch-target inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-border bg-bg-elevated text-text hover:bg-bg-subtle"
-                  >
-                    <Search className="h-4 w-4" aria-hidden="true" />
-                  </button>
+                  <ActionTooltip label="Localizar na grade">
+                    <button
+                      type="submit"
+                      aria-label="Localizar miniatura"
+                      className="touch-target inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-border bg-bg-elevated text-text transition-colors duration-150 hover:bg-bg-subtle"
+                    >
+                      <Search className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </ActionTooltip>
                 </div>
                 {pageSearchError && <p className="text-[11px] text-danger">{pageSearchError}</p>}
                 {locatedPage !== null && !pageSearchError && (
@@ -564,30 +568,49 @@ export function ReaderLeftPanel({
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-2">
-                {Array.from({ length: Math.min(pageCount, 300) }).map((_, idx) => {
-                  const p = idx + 1;
+              <div
+                style={{
+                  height: `${thumbVirtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative',
+                }}
+              >
+                {thumbVirtualizer.getVirtualItems().map((vRow) => {
+                  const startPage = vRow.index * 3 + 1;
+                  const rowPages = [startPage, startPage + 1, startPage + 2].filter(
+                    (p) => p <= pageCount,
+                  );
                   return (
-                    <LazyThumbCard
-                      key={p}
-                      pageNumber={p}
-                      initialSrc={thumbByPage.get(p)}
-                      isActive={currentLocation?.currentPage === p}
-                      isSelected={previewPage?.pageNumber === p}
-                      isLocated={locatedPage === p}
-                      registerNode={registerThumbNode}
-                      getPageThumbnail={getPageThumbnail}
-                      onClick={() => openThumbPreview(p)}
-                    />
+                    <div
+                      key={vRow.key}
+                      data-index={vRow.index}
+                      ref={thumbVirtualizer.measureElement}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${vRow.start}px)`,
+                      }}
+                      className="grid grid-cols-3 gap-2 pb-2"
+                    >
+                      {rowPages.map((p) => (
+                        <LazyThumbCard
+                          key={p}
+                          pageNumber={p}
+                          initialSrc={thumbByPage.get(p)}
+                          isActive={currentLocation?.currentPage === p}
+                          isSelected={previewPage?.pageNumber === p}
+                          isLocated={locatedPage === p}
+                          registerNode={registerThumbNode}
+                          getPageThumbnail={getPageThumbnail}
+                          onClick={() => openThumbPreview(p)}
+                        />
+                      ))}
+                    </div>
                   );
                 })}
               </div>
-              {pageCount > 300 && (
-                <p className="text-center text-[11px] text-text-muted">
-                  Mostrando as primeiras 300 páginas de {pageCount}. Use &ldquo;Ir para página&rdquo;
-                  (G) para saltar direto.
-                </p>
-              )}
             </div>
           )}
 
@@ -619,14 +642,16 @@ export function ReaderLeftPanel({
                         {bm.pageNumber !== null ? ` · Pág. ${bm.pageNumber}` : ''}
                       </p>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteBookmark(bm.id)}
-                      aria-label="Excluir marcador"
-                      className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted hover:text-danger"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                    <ActionTooltip label="Excluir marcador">
+                      <button
+                        type="button"
+                        onClick={() => onDeleteBookmark(bm.id)}
+                        aria-label="Excluir marcador"
+                        className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:text-danger"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </ActionTooltip>
                   </li>
                 ))}
               </ul>

@@ -46,6 +46,7 @@ export const DEFAULT_READER_PREFS: ReaderPreferences = {
   brightness: 1,
   useSystemBrightness: true,
   lightTemperature: 0,
+  pagesLoadedAtOnce: 3,
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
