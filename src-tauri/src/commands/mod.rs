@@ -8,3 +8,4 @@ pub mod poc;
 pub mod reader;
 pub mod reviews;
 pub mod settings;
+pub mod tables;

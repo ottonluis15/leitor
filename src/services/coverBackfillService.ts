@@ -1,4 +1,4 @@
-import { buildRawBookUrl } from './bookProtocol';
+import { buildComicPageUrl, buildRawBookUrl } from './bookProtocol';
 import { tauriApi } from './tauriApi';
 import type { BookItem } from '@/types/domain';
 
@@ -29,11 +29,49 @@ export function selectPdfCoverCandidates(
 ): BookItem[] {
   return books.filter(
     (b) =>
-      b.format === 'pdf' &&
+      (b.format === 'pdf' || b.format === 'imgdir' || b.format === 'image') &&
       b.fileStatus === 'available' &&
       !b.coverHash &&
       !attempted.has(b.id),
   );
+}
+
+async function renderImageBookCoverBytes(book: BookItem): Promise<number[] | null> {
+  if (typeof document === 'undefined') return null;
+  const imgUrl = buildComicPageUrl(book.id, 0);
+  return new Promise<number[] | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const scale = computeCoverRenderScale(img.naturalWidth, img.naturalHeight);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              resolve(null);
+              return;
+            }
+            void blob.arrayBuffer().then((buf) => resolve(Array.from(new Uint8Array(buf))));
+          },
+          'image/jpeg',
+          0.86,
+        );
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = imgUrl;
+  });
 }
 
 export function isCoverBackfillRunning(): boolean {
@@ -165,7 +203,10 @@ export function startCoverBackfill({
           if (!book) break;
           attemptedBookIds.add(book.id);
           try {
-            const bytes = await renderPdfCoverBytes(book);
+            const bytes =
+              book.format === 'pdf'
+                ? await renderPdfCoverBytes(book)
+                : await renderImageBookCoverBytes(book);
             if (bytes && bytes.length > 0) {
               await tauriApi.saveBookCover(book.id, bytes);
               scheduleNotify();

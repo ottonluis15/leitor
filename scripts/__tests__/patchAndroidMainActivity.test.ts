@@ -28,6 +28,8 @@ describe('patch-android-mainactivity.mjs (Item 5)', () => {
       expect(patched).toContain('window.__LEITOR_SET_SAFE_AREA__');
       expect(patched).toContain('__LeitorAndroidBridge');
       expect(patched).toContain('fun setImmersiveMode');
+      expect(patched).toContain('LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES');
+      expect(patched).toContain('setImmersiveModeInternal(false)');
       expect(patched).toContain('fun setScreenBrightness');
       expect(patched).toContain('fun getCurrentSystemBrightness');
       expect(patched).toContain('fun setSuppressSystemSelectionMenu');

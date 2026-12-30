@@ -7,18 +7,26 @@ import {
   type PointerEvent,
   type RefObject,
 } from 'react';
+import {
+  computeFocalScroll,
+  computePinchGpuTransform,
+  computeWheelZoomTarget,
+  isDoubleTap,
+  SPATIAL_DOUBLE_TAP_ZOOM,
+  SPATIAL_MAX_ZOOM,
+  SPATIAL_MIN_ZOOM,
+  type FocalPoint,
+  type PinchGpuTransform,
+} from '@/features/reader/zoomController';
 
-export interface FocalPoint {
-  x: number;
-  y: number;
-}
-
-export interface PinchGpuTransform {
-  relScale: number;
-  targetZoom: number;
-  tx: number;
-  ty: number;
-}
+export {
+  computeFocalScroll,
+  computePinchGpuTransform,
+  computeWheelZoomTarget,
+  isDoubleTap,
+  type FocalPoint,
+  type PinchGpuTransform,
+};
 
 function resetGpuTransform(el: HTMLElement | null | undefined): void {
   if (!el) return;
@@ -34,75 +42,6 @@ function applyGpuTransform(el: HTMLElement | null | undefined, tf: PinchGpuTrans
   el.style.transform = `translate3d(${tf.tx.toFixed(2)}px, ${tf.ty.toFixed(2)}px, 0) scale(${tf.relScale.toFixed(4)})`;
 }
 
-/**
- * Calcula novo `scrollLeft`/`scrollTop` para manter exatamente o ponto focal
- * sob os dedos/cursor ao alterar o zoom de `prevZoom` para `nextZoom`.
- */
-export function computeFocalScroll(
-  scroll: { left: number; top: number },
-  focalInContainer: FocalPoint,
-  prevZoom: number,
-  nextZoom: number,
-): { left: number; top: number } {
-  const safePrev = Math.max(0.1, prevZoom);
-  const ratio = nextZoom / safePrev;
-  const contentX = scroll.left + focalInContainer.x;
-  const contentY = scroll.top + focalInContainer.y;
-  return {
-    left: Math.max(0, contentX * ratio - focalInContainer.x),
-    top: Math.max(0, contentY * ratio - focalInContainer.y),
-  };
-}
-
-/**
- * Calcula a transformação GPU instantânea durante pinça ou Ctrl+scroll (zero `setState`),
- * mantendo o ponto focal inicial colado exatamente no ponto médio atual dos dedos/cursor.
- */
-export function computePinchGpuTransform(
-  startZoom: number,
-  startDist: number,
-  currDist: number,
-  startMidInContent: FocalPoint,
-  currMidInContent: FocalPoint,
-  minZoom: number,
-  maxZoom: number,
-): PinchGpuTransform {
-  const safeStartDist = Math.max(12, startDist);
-  const rawZoom = startZoom * (Math.max(12, currDist) / safeStartDist);
-  const targetZoom = Math.max(minZoom, Math.min(maxZoom, rawZoom));
-  const relScale = targetZoom / Math.max(0.1, startZoom);
-  const tx = currMidInContent.x - startMidInContent.x * relScale;
-  const ty = currMidInContent.y - startMidInContent.y * relScale;
-  return { relScale, targetZoom, tx, ty };
-}
-
-/** Calcula o próximo zoom contínuo para Ctrl+rolagem do mouse no PC. */
-export function computeWheelZoomTarget(
-  currentZoom: number,
-  deltaY: number,
-  minZoom: number,
-  maxZoom: number,
-): number {
-  const clampedDelta = Math.max(-240, Math.min(240, Number.isFinite(deltaY) ? deltaY : 0));
-  const next = currentZoom * Math.exp(-clampedDelta * 0.0018);
-  return Math.max(minZoom, Math.min(maxZoom, Math.round(next * 1000) / 1000));
-}
-
-/**
- * Detecta se dois toques consecutivos configuram um toque duplo.
- */
-export function isDoubleTap(
-  prev: { time: number; x: number; y: number } | null,
-  next: { time: number; x: number; y: number },
-  maxDelayMs = 260,
-  maxDistancePx = 32,
-): boolean {
-  if (!prev) return false;
-  const dt = next.time - prev.time;
-  if (dt <= 0 || dt > maxDelayMs) return false;
-  return Math.hypot(next.x - prev.x, next.y - prev.y) <= maxDistancePx;
-}
-
 interface UseViewportZoomPanOptions {
   containerRef: RefObject<HTMLElement | null>;
   /** Elemento interno que recebe `transform: translate3d(...) scale(...)` via GPU durante pinça/wheel. */
@@ -114,6 +53,12 @@ interface UseViewportZoomPanOptions {
   drawMode?: boolean;
   /** Quando `true` (ex.: modo paginado), só captura arraste de 1 dedo se houver zoom > 1 ou overflow horizontal. */
   paginatedMode?: boolean;
+  /**
+   * Quando `true`, mantém o `transform` GPU congelado na escala final após soltar a pinça
+   * (ou encerrar `Ctrl + rolagem`) até o motor chamar `notifyRenderReady()`, evitando piscar
+   * enquanto a página nítida é renderizada em segundo plano.
+   */
+  awaitRenderReady?: boolean;
   /** Callback de toque simples atrasado em touch/pen para evitar abrir a barra no 1º toque de um toque duplo. */
   onSingleTap?: (clientX: number, clientY: number) => void;
   onZoomChange?: (nextZoom: number) => void;
@@ -133,27 +78,33 @@ function midpoint(a: PointerPos, b: PointerPos): PointerPos {
 }
 
 /**
- * Controlador unificado de gestos para Android e desktop (v0.5.0):
- * - Pinça contínua (2 dedos) 100% GPU via `transform: translate3d(...) scale(...)` em rAF,
- *   medida contra `contentRef`, mantendo o `transform` até o `useLayoutEffect` do novo zoom
- *   (zero salto ao soltar os dedos!).
+ * Controlador unificado de zoom e gestos para formatos espaciais (PDF, CBZ, CBR, CB7 e imagens):
+ * - Callback-ref (`attachContainer`): garante listeners nativos `wheel` e `touchmove`
+ *   sempre conectados mesmo após `loading === true` ou troca entre paginado/contínuo.
+ * - Pinça contínua (2 dedos) 100% GPU via rAF, inclusive iniciada sobre `[data-pdf-text]`.
+ * - Troca atômica sem piscar (`awaitRenderReady` + `notifyRenderReady`).
  * - PC: `Ctrl + rolagem do mouse` com prévia GPU centrada no cursor e commit debounced.
- * - Arraste (pan) 2D fluido quando ampliado ou com overflow horizontal (sem conflitar com virada de página em HQ).
- * - Toque duplo com atraso cancelável no toque simples (nunca pisca a barra de ferramentas!).
+ * - Arraste (pan) 2D fluido quando ampliado ou com overflow horizontal.
+ * - Toque duplo com atraso cancelável no toque simples (nunca pisca a barra).
  */
 export function useViewportZoomPan({
   containerRef,
   contentRef,
   zoom,
-  minZoom = 0.5,
-  maxZoom = 4,
-  doubleTapZoom = 2,
+  minZoom = SPATIAL_MIN_ZOOM,
+  maxZoom = SPATIAL_MAX_ZOOM,
+  doubleTapZoom = SPATIAL_DOUBLE_TAP_ZOOM,
   drawMode = false,
   paginatedMode = false,
+  awaitRenderReady = false,
   onSingleTap,
   onZoomChange,
 }: UseViewportZoomPanOptions) {
+  const [containerEl, setContainerEl] = useState<HTMLElement | null>(null);
   const [commitSeq, setCommitSeq] = useState(0);
+  const [renderReadySeq, setRenderReadySeq] = useState(0);
+  const [isZoomPreviewActive, setIsZoomPreviewActive] = useState(false);
+
   const pointersRef = useRef<Map<number, PointerPos>>(new Map());
   const pinchRef = useRef<{
     startDist: number;
@@ -176,6 +127,8 @@ export function useViewportZoomPan({
     latestTransform: PinchGpuTransform;
   } | null>(null);
   const wheelCommitTimerRef = useRef<number | null>(null);
+  const awaitingTimerRef = useRef<number | null>(null);
+  const awaitingRenderRef = useRef(false);
   const panRef = useRef<{
     pointerId: number;
     startX: number;
@@ -195,12 +148,21 @@ export function useViewportZoomPan({
   const zoomRef = useRef(zoom);
   const onZoomChangeRef = useRef(onZoomChange);
   const onSingleTapRef = useRef(onSingleTap);
+  const awaitRenderReadyRef = useRef(awaitRenderReady);
 
   useEffect(() => {
     zoomRef.current = zoom;
     onZoomChangeRef.current = onZoomChange;
     onSingleTapRef.current = onSingleTap;
-  }, [zoom, onZoomChange, onSingleTap]);
+    awaitRenderReadyRef.current = awaitRenderReady;
+  }, [zoom, onZoomChange, onSingleTap, awaitRenderReady]);
+
+  const clearAwaitingTimer = useCallback(() => {
+    if (awaitingTimerRef.current !== null) {
+      window.clearTimeout(awaitingTimerRef.current);
+      awaitingTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -208,23 +170,55 @@ export function useViewportZoomPan({
       if (panRafRef.current !== null) window.cancelAnimationFrame(panRafRef.current);
       if (wheelCommitTimerRef.current !== null) window.clearTimeout(wheelCommitTimerRef.current);
       if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
+      clearAwaitingTimer();
     };
-  }, []);
+  }, [clearAwaitingTimer]);
 
-  // Limpa transform GPU e aplica scroll focal atomicamente APÓS o React atualizar o layout com o novo zoom.
+  const attachContainer = useCallback(
+    (node: HTMLElement | null) => {
+      (containerRef as { current: HTMLElement | null }).current = node;
+      setContainerEl((prev) => (prev === node ? prev : node));
+    },
+    [containerRef],
+  );
+
+  const notifyRenderReady = useCallback(() => {
+    if (!awaitingRenderRef.current && !pendingScrollRef.current) return;
+    awaitingRenderRef.current = false;
+    clearAwaitingTimer();
+    setRenderReadySeq((s) => s + 1);
+  }, [clearAwaitingTimer]);
+
+  const scheduleAwaitingFallback = useCallback(() => {
+    clearAwaitingTimer();
+    awaitingTimerRef.current = window.setTimeout(() => {
+      awaitingTimerRef.current = null;
+      if (awaitingRenderRef.current) {
+        awaitingRenderRef.current = false;
+        setRenderReadySeq((s) => s + 1);
+      }
+    }, 1200);
+  }, [clearAwaitingTimer]);
+
+  // Limpa transform GPU e aplica scroll focal atomicamente:
+  // - Se `awaitRenderReady` estiver ativo, espera `notifyRenderReady()` (zero flicker em PDF!).
+  // - Caso contrário, limpa assim que o React atualizar `zoom`.
   useLayoutEffect(() => {
     const pending = pendingScrollRef.current;
     const container = containerRef.current;
     if (!pending) return;
+    if (awaitingRenderRef.current) return;
+
     pendingScrollRef.current = null;
     if (pending.clearGpu) {
       resetGpuTransform(contentRef?.current);
+      setIsZoomPreviewActive(false);
     }
     if (container) {
       container.scrollLeft = pending.left;
       container.scrollTop = pending.top;
     }
-  }, [zoom, commitSeq, containerRef, contentRef]);
+  }, [zoom, commitSeq, renderReadySeq, containerRef, contentRef]);
 
   const cancelSingleTapTimer = useCallback(() => {
     if (singleTapTimerRef.current !== null) {
@@ -238,7 +232,14 @@ export function useViewportZoomPan({
       const container = containerRef.current;
       const clamped = Math.max(minZoom, Math.min(maxZoom, Math.round(nextRaw * 1000) / 1000));
       const prev = zoomRef.current;
-      if (container && Math.abs(clamped - prev) > 0.002) {
+      if (Math.abs(clamped - prev) <= 0.002) {
+        awaitingRenderRef.current = false;
+        clearAwaitingTimer();
+        resetGpuTransform(contentRef?.current);
+        setIsZoomPreviewActive(false);
+        return;
+      }
+      if (container) {
         const rect = container.getBoundingClientRect();
         const pos = computeFocalScroll(
           { left: container.scrollLeft, top: container.scrollTop },
@@ -247,15 +248,15 @@ export function useViewportZoomPan({
           clamped,
         );
         pendingScrollRef.current = { ...pos, clearGpu: true };
-      }
-      if (Math.abs(clamped - prev) <= 0.002) {
-        resetGpuTransform(contentRef?.current);
-        return;
+        if (awaitRenderReadyRef.current) {
+          awaitingRenderRef.current = true;
+          scheduleAwaitingFallback();
+        }
       }
       zoomRef.current = clamped;
       onZoomChangeRef.current?.(clamped);
     },
-    [containerRef, contentRef, minZoom, maxZoom],
+    [containerRef, contentRef, minZoom, maxZoom, clearAwaitingTimer, scheduleAwaitingFallback],
   );
 
   const commitWheelZoom = useCallback(() => {
@@ -272,16 +273,23 @@ export function useViewportZoomPan({
       clearGpu: true,
     };
     if (Math.abs(finalZoom - wz.startZoom) > 0.002) {
+      if (awaitRenderReadyRef.current) {
+        awaitingRenderRef.current = true;
+        scheduleAwaitingFallback();
+      }
       zoomRef.current = finalZoom;
       onZoomChangeRef.current?.(finalZoom);
     } else {
+      awaitingRenderRef.current = false;
+      clearAwaitingTimer();
       setCommitSeq((s) => s + 1);
     }
-  }, [minZoom, maxZoom]);
+  }, [minZoom, maxZoom, clearAwaitingTimer, scheduleAwaitingFallback]);
 
-  // Previne zoom nativo do WebView Android em multi-touch e suporta Ctrl+scroll no PC.
+  // Listeners nativos `touchmove` e `wheel` conectados via callback-ref (`containerEl`),
+  // garantindo funcionamento em PDF, HQ e imagens mesmo após carregamento assíncrono ou troca de modo.
   useEffect(() => {
-    const container = containerRef.current;
+    const container = containerEl ?? containerRef.current;
     if (!container) return;
 
     const handleTouchMoveNative = (e: TouchEvent) => {
@@ -313,6 +321,7 @@ export function useViewportZoomPan({
           latestTransform: { relScale: 1, targetZoom: zoomRef.current, tx: 0, ty: 0 },
         };
         wheelZoomRef.current = wz;
+        setIsZoomPreviewActive(true);
       }
 
       const nextZoom = computeWheelZoomTarget(wz.latestZoom, e.deltaY, minZoom, maxZoom);
@@ -339,7 +348,7 @@ export function useViewportZoomPan({
       container.removeEventListener('touchmove', handleTouchMoveNative);
       container.removeEventListener('wheel', handleWheelNative);
     };
-  }, [containerRef, contentRef, minZoom, maxZoom, commitWheelZoom]);
+  }, [containerEl, containerRef, contentRef, minZoom, maxZoom, commitWheelZoom]);
 
   const commitPinch = useCallback(() => {
     const pinch = pinchRef.current;
@@ -358,7 +367,7 @@ export function useViewportZoomPan({
     const contentX = pinch.startScrollLeft + pinch.startMidInContainer.x;
     const contentY = pinch.startScrollTop + pinch.startMidInContainer.y;
 
-    // NÃO limpa transform GPU aqui: mantém até o `useLayoutEffect` do React atualizar o tamanho real!
+    // NÃO limpa transform GPU aqui: congela até o novo bitmap nítido ficar pronto (Item 2)!
     pendingScrollRef.current = {
       left: Math.max(0, contentX * ratio - pinch.latestMidInContainer.x),
       top: Math.max(0, contentY * ratio - pinch.latestMidInContainer.y),
@@ -366,12 +375,18 @@ export function useViewportZoomPan({
     };
 
     if (Math.abs(finalZoom - pinch.startZoom) > 0.002) {
+      if (awaitRenderReadyRef.current) {
+        awaitingRenderRef.current = true;
+        scheduleAwaitingFallback();
+      }
       zoomRef.current = finalZoom;
       onZoomChangeRef.current?.(finalZoom);
     } else {
+      awaitingRenderRef.current = false;
+      clearAwaitingTimer();
       setCommitSeq((s) => s + 1);
     }
-  }, [minZoom, maxZoom]);
+  }, [minZoom, maxZoom, clearAwaitingTimer, scheduleAwaitingFallback]);
 
   const shouldSuppressClick = useCallback(
     () => performance.now() < suppressClickUntilRef.current,
@@ -381,12 +396,19 @@ export function useViewportZoomPan({
   const onPointerDown = useCallback(
     (e: PointerEvent<HTMLElement>) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-pdf-text], button, input, textarea, a')) return;
+      if (target?.closest('button, input, textarea, a')) return;
 
+      // Sempre registra o ponteiro — inclusive sobre `[data-pdf-text]` — para a pinça funcionar em PDF (Item 3)!
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (pointersRef.current.size >= 2) {
         cancelSingleTapTimer();
+        // Cancela seleção textual ativa quando um gesto de pinça com 2 dedos inicia.
+        try {
+          window.getSelection()?.removeAllRanges();
+        } catch {
+          // Ignora
+        }
         const container = containerRef.current;
         const cRect = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
         const contentRect = contentRef?.current?.getBoundingClientRect() ?? cRect;
@@ -410,18 +432,25 @@ export function useViewportZoomPan({
         };
         panRef.current = null;
         suppressClickUntilRef.current = performance.now() + 550;
+        setIsZoomPreviewActive(true);
         return;
       }
 
       if (drawMode || pointersRef.current.size > 1) return;
 
+      // Com 1 dedo sobre texto selecionável do PDF a 100%, deixa a seleção livre.
+      const onPdfText = Boolean(target?.closest('[data-pdf-text]'));
       const container = containerRef.current;
       const hasHorizontalOverflow =
         container !== null && container.scrollWidth > container.clientWidth + 4;
       const hasVerticalOverflow =
         container !== null && container.scrollHeight > container.clientHeight + 4;
 
-      // Em modo paginado com zoom 100% sem overflow horizontal, não captura pan para liberar arraste de página (Item 7).
+      if (onPdfText && zoomRef.current <= 1.02 && !hasHorizontalOverflow) {
+        return;
+      }
+
+      // Em modo paginado com zoom 100% sem overflow horizontal, libera arraste de virada de página.
       const shouldPan = paginatedMode
         ? zoomRef.current > 1.02 || hasHorizontalOverflow
         : zoomRef.current > 1.02 || hasHorizontalOverflow || hasVerticalOverflow;
@@ -535,7 +564,13 @@ export function useViewportZoomPan({
 
       if (wasPinching || didPanMove || drawMode || e.button !== 0) return;
 
-      // Em touch/pen: adia toque simples por 240 ms para toque duplo NUNCA abrir/fechar a barra (Item 11).
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-pdf-text]')) {
+        const sel = window.getSelection()?.toString() ?? '';
+        if (sel.trim().length > 0) return;
+      }
+
+      // Em touch/pen: adia toque simples por 240 ms para toque duplo NUNCA abrir/fechar a barra.
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
         const now = performance.now();
         const current = { time: now, x: e.clientX, y: e.clientY };
@@ -576,6 +611,9 @@ export function useViewportZoomPan({
   );
 
   return {
+    attachContainer,
+    notifyRenderReady,
+    isZoomPreviewActive,
     shouldSuppressClick,
     gestureHandlers: {
       onPointerDown,
@@ -585,3 +623,5 @@ export function useViewportZoomPan({
     },
   };
 }
+
+export { useViewportZoomPan as useUnifiedZoom };

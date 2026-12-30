@@ -5,7 +5,7 @@ use tauri::{AppHandle, State};
 use crate::db::reader::{
     AddBookmarkInput, BookmarkRecord, ReadingProgressRecord, SaveReadingProgressInput,
 };
-use crate::formats::comic::{inspect_comic_from_file, ComicMetadata};
+use crate::formats::comic::{inspect_comic_from_file, ComicChapter, ComicMetadata};
 use crate::formats::txt::{read_txt_document_from_file, TxtDocument};
 use crate::fs_platform::open_source_file;
 use crate::AppState;
@@ -97,6 +97,34 @@ pub async fn get_comic_metadata(
             .db
             .get_book_source(&book_id)
             .map_err(|e| e.to_string())?;
+        if book.format == "imgdir" || book.format == "image" {
+            let pages = shared
+                .db
+                .list_book_image_pages(&book_id)
+                .map_err(|e| e.to_string())?;
+            let page_names: Vec<String> = pages.iter().map(|p| p.page_name.clone()).collect();
+            let mut chapters: Vec<ComicChapter> = Vec::new();
+            for page in &pages {
+                if let Some(ch_name) = page.chapter_name.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if let Some(last) = chapters.last_mut().filter(|c| c.title == ch_name) {
+                        last.page_count += 1;
+                    } else {
+                        chapters.push(ComicChapter {
+                            title: ch_name.to_string(),
+                            start_page: page.page_index,
+                            page_count: 1,
+                        });
+                    }
+                }
+            }
+            return Ok(ComicMetadata {
+                format: book.format,
+                page_count: page_names.len(),
+                page_names,
+                info: None,
+                chapters,
+            });
+        }
         let file = open_source_file(Some(&app), &book.source_uri).map_err(|e| e.to_string())?;
         inspect_comic_from_file(file, &book.format).map_err(|e| e.to_string())
     })

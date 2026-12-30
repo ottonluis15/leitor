@@ -51,6 +51,19 @@ pub struct BackupFileWarning {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BackupImagePageEntry {
+    pub page_index: usize,
+    pub page_name: String,
+    pub zip_path: String,
+    #[serde(default)]
+    pub chapter_name: Option<String>,
+    pub file_size: u64,
+    #[serde(default)]
+    pub full_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupBookEntry {
     pub book_id: String,
     pub zip_path: String,
@@ -61,6 +74,8 @@ pub struct BackupBookEntry {
     pub file_size: u64,
     #[serde(default)]
     pub full_hash: Option<String>,
+    #[serde(default)]
+    pub image_pages: Vec<BackupImagePageEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,10 +168,29 @@ fn sanitize_book_id(raw: &str) -> Option<String> {
 
 fn sanitize_extension(raw: &str) -> Option<String> {
     let lower = raw.trim().to_lowercase();
-    if is_supported_extension(&lower) {
+    if is_supported_extension(&lower) || lower == "imgdir" || lower == "image" {
         Some(lower)
     } else {
         None
+    }
+}
+
+fn sanitize_page_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "page.bin".to_string()
+    } else {
+        trimmed.chars().take(120).collect()
     }
 }
 
@@ -257,6 +291,112 @@ pub fn export_backup_zip(
                 });
                 continue;
             };
+
+            if safe_ext == "imgdir" || safe_ext == "image" {
+                let pages = match db.list_book_image_pages(&safe_id) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        failed_books.push(BackupFileWarning {
+                            book_id: safe_id,
+                            file_name: book.file_name,
+                            reason: format!("Falha ao listar páginas da obra de imagens: {e}"),
+                        });
+                        continue;
+                    }
+                };
+                if pages.is_empty() {
+                    failed_books.push(BackupFileWarning {
+                        book_id: safe_id,
+                        file_name: book.file_name,
+                        reason: "Obra de imagens sem páginas registradas.".to_string(),
+                    });
+                    continue;
+                }
+                let mut exported_pages: Vec<BackupImagePageEntry> = Vec::new();
+                let mut total_written = 0u64;
+                for page in pages {
+                    let safe_page_name = sanitize_page_filename(&page.page_name);
+                    let mut p_file = match open_source_file(app, &page.source_uri) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            failed_books.push(BackupFileWarning {
+                                book_id: safe_id.clone(),
+                                file_name: page.page_name,
+                                reason: format!("Página inacessível: {e}"),
+                            });
+                            continue;
+                        }
+                    };
+                    let staged = tmp
+                        .path
+                        .join(format!("export_{safe_id}_{:05}_{safe_page_name}", page.page_index));
+                    let stage_res: Result<(u64, String), String> = (|| {
+                        p_file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                        let mut out = File::create(&staged).map_err(|e| e.to_string())?;
+                        let written = std::io::copy(&mut p_file, &mut out).map_err(|e| e.to_string())?;
+                        out.flush()
+                            .and_then(|_| out.sync_all())
+                            .map_err(|e| e.to_string())?;
+                        drop(out);
+                        if written == 0 {
+                            return Err("Imagem vazia (0 bytes).".to_string());
+                        }
+                        if written > MAX_BOOK_FILE_BYTES {
+                            return Err("Imagem excede limite permitido.".to_string());
+                        }
+                        let mut check = File::open(&staged).map_err(|e| e.to_string())?;
+                        let full_hash = full_file_hash_from_file(&mut check)?;
+                        Ok((written, full_hash))
+                    })();
+                    let (written, full_hash) = match stage_res {
+                        Ok(v) => v,
+                        Err(reason) => {
+                            let _ = fs::remove_file(&staged);
+                            failed_books.push(BackupFileWarning {
+                                book_id: safe_id.clone(),
+                                file_name: page.page_name,
+                                reason,
+                            });
+                            continue;
+                        }
+                    };
+                    let zip_path = format!("books/{safe_id}/{:05}_{safe_page_name}", page.page_index);
+                    let mut reader = File::open(&staged)?;
+                    writer.start_file(&zip_path, stored)?;
+                    let copied = std::io::copy(&mut reader, &mut writer)?;
+                    drop(reader);
+                    let _ = fs::remove_file(&staged);
+                    if copied != written {
+                        return Err(BackupError::Invalid(format!(
+                            "Cópia incompleta de '{}' para o ZIP ({copied} de {written} bytes).",
+                            page.page_name
+                        )));
+                    }
+                    total_written = total_written.saturating_add(written);
+                    exported_pages.push(BackupImagePageEntry {
+                        page_index: page.page_index,
+                        page_name: page.page_name,
+                        zip_path,
+                        chapter_name: page.chapter_name,
+                        file_size: written,
+                        full_hash: Some(full_hash),
+                    });
+                }
+                if !exported_pages.is_empty() {
+                    book_entries.push(BackupBookEntry {
+                        book_id: safe_id,
+                        zip_path: String::new(),
+                        file_name: book.file_name,
+                        format: safe_ext,
+                        content_hash: book.content_hash,
+                        file_size: total_written,
+                        full_hash: None,
+                        image_pages: exported_pages,
+                    });
+                }
+                continue;
+            }
+
             let mut src_file = match open_source_file(app, &book.source_uri) {
                 Ok(f) => f,
                 Err(e) => {
@@ -342,6 +482,7 @@ pub fn export_backup_zip(
                 content_hash: book.content_hash,
                 file_size: written,
                 full_hash: Some(full_hash),
+                image_pages: Vec::new(),
             });
         }
     }
@@ -515,13 +656,101 @@ pub fn restore_backup_zip(
             .map(|m| {
                 m.book_entries
                     .iter()
+                    .filter(|e| !e.zip_path.is_empty())
                     .cloned()
                     .map(|e| (e.zip_path.clone(), e))
                     .collect()
             })
             .unwrap_or_default();
 
+        let image_page_map: std::collections::HashMap<String, (String, BackupImagePageEntry)> =
+            manifest_opt
+                .as_ref()
+                .map(|m| {
+                    let mut map = std::collections::HashMap::new();
+                    for entry in &m.book_entries {
+                        for p in &entry.image_pages {
+                            map.insert(p.zip_path.clone(), (entry.book_id.clone(), p.clone()));
+                        }
+                    }
+                    map
+                })
+                .unwrap_or_default();
+
+        let mut restored_image_books = std::collections::HashSet::<String>::new();
+
         for (idx, safe_name) in book_zip_indices {
+            // Tratamento dedicado para páginas de obras `imgdir`/`image`
+            if let Some((raw_book_id, img_meta)) = image_page_map.get(&safe_name) {
+                let Some(safe_id) = sanitize_book_id(raw_book_id) else {
+                    continue;
+                };
+                let safe_page = sanitize_page_filename(&img_meta.page_name);
+                let book_folder = books_dir.join(&safe_id);
+                fs::create_dir_all(&book_folder)?;
+                let target_path =
+                    book_folder.join(format!("{:05}_{safe_page}", img_meta.page_index));
+                let tmp_target =
+                    book_folder.join(format!(".{:05}_{safe_page}.restore.tmp", img_meta.page_index));
+
+                let entry = archive.by_index(idx)?;
+                if entry.size() == 0 {
+                    skipped_corrupt_files += 1;
+                    warnings.push(BackupFileWarning {
+                        book_id: safe_id,
+                        file_name: img_meta.page_name.clone(),
+                        reason: "Imagem no backup está vazia (0 bytes).".to_string(),
+                    });
+                    continue;
+                }
+                let mut limited = entry.take(MAX_BOOK_FILE_BYTES + 1);
+                let mut out_file = File::create(&tmp_target)?;
+                let written = std::io::copy(&mut limited, &mut out_file)?;
+                out_file.flush()?;
+                out_file.sync_all()?;
+                drop(out_file);
+
+                let bad_reason = (|| -> Option<String> {
+                    if written == 0 {
+                        return Some("Extração da imagem resultou em 0 bytes.".to_string());
+                    }
+                    if img_meta.file_size > 0 && written != img_meta.file_size {
+                        return Some("Tamanho da imagem diverge do manifesto.".to_string());
+                    }
+                    if let Some(expected) = img_meta.full_hash.as_deref() {
+                        let mut f = File::open(&tmp_target).ok()?;
+                        let actual = full_file_hash_from_file(&mut f).ok()?;
+                        if actual != expected {
+                            return Some("Hash BLAKE3 da imagem diverge do manifesto.".to_string());
+                        }
+                    }
+                    None
+                })();
+
+                if let Some(reason) = bad_reason {
+                    let _ = fs::remove_file(&tmp_target);
+                    skipped_corrupt_files += 1;
+                    warnings.push(BackupFileWarning {
+                        book_id: safe_id,
+                        file_name: img_meta.page_name.clone(),
+                        reason,
+                    });
+                    continue;
+                }
+
+                replace_file_atomically(&tmp_target, &target_path)?;
+                let _ = db.update_restored_image_page(
+                    &safe_id,
+                    img_meta.page_index,
+                    &target_path.to_string_lossy(),
+                    written,
+                );
+                if restored_image_books.insert(safe_id) {
+                    books_files_restored += 1;
+                }
+                continue;
+            }
+
             let Some(rel_name) = safe_name.strip_prefix("books/") else {
                 continue;
             };
@@ -1012,6 +1241,7 @@ mod tests {
                 content_hash: "hash-keep-valid".to_string(),
                 file_size: valid_bytes.len() as u64,
                 full_hash: None,
+                image_pages: Vec::new(),
             }],
         };
 
@@ -1065,5 +1295,68 @@ mod tests {
         assert_eq!(summary.included_books_count, 0);
         assert_eq!(summary.failed_books.len(), 1);
         assert!(summary.failed_books[0].reason.contains("vazio"));
+    }
+
+    #[test]
+    fn roundtrip_with_books_preserves_imgdir_pages_and_hashes() {
+        use crate::db::image_books::BookImagePage;
+
+        let src_dir = tempfile::tempdir().expect("src");
+        let dst_dir = tempfile::tempdir().expect("dst");
+        let img1 = src_dir.path().join("1.png");
+        let img2 = src_dir.path().join("2.png");
+        let p1 = sample_png();
+        let mut p2 = sample_png();
+        p2.push(0x42);
+        fs::write(&img1, &p1).expect("write img1");
+        fs::write(&img2, &p2).expect("write img2");
+
+        let src_db = Database::open_file(&src_dir.path().join("leitor.db")).expect("src db");
+        let src_covers = CoverCache::new(src_dir.path().join("covers")).expect("src covers");
+        let mut input = sample_book("imgdir:///hq/vol1::chapters", "hash-imgdir-bkp", "HQ Imagens");
+        input.format = "imgdir".to_string();
+        input.media_type = "comic".to_string();
+        input.layout_type = "comic".to_string();
+        input.page_count = Some(2);
+        let (book, _) = src_db.register_or_get_book(&input).expect("insert imgdir");
+        src_db
+            .replace_book_image_pages(
+                &book.id,
+                &[
+                    BookImagePage {
+                        page_index: 0,
+                        page_name: "1.png".to_string(),
+                        source_uri: img1.to_string_lossy().into_owned(),
+                        chapter_name: Some("Cap 1".to_string()),
+                        file_size: p1.len() as u64,
+                    },
+                    BookImagePage {
+                        page_index: 1,
+                        page_name: "2.png".to_string(),
+                        source_uri: img2.to_string_lossy().into_owned(),
+                        chapter_name: Some("Cap 1".to_string()),
+                        file_size: p2.len() as u64,
+                    },
+                ],
+            )
+            .expect("pages");
+
+        let zip_path = src_dir.path().join("backup-imgdir.zip");
+        let exp = export_backup_zip(None, &src_db, &src_covers, &zip_path, true).expect("export");
+        assert_eq!(exp.included_books_count, 1);
+        assert!(exp.failed_books.is_empty());
+
+        let dst_db = Database::open_file(&dst_dir.path().join("leitor.db")).expect("dst db");
+        let dst_covers = CoverCache::new(dst_dir.path().join("covers")).expect("dst covers");
+        let dst_data = dst_dir.path().join("data");
+        let res = restore_backup_zip(None, &dst_db, &dst_covers, &dst_data, &zip_path).expect("restore");
+        assert_eq!(res.books_files_restored, 1);
+        assert_eq!(res.skipped_corrupt_files, 0);
+        assert_eq!(res.missing_books_count, 0);
+
+        let restored_pages = dst_db.list_book_image_pages(&book.id).expect("restored pages");
+        assert_eq!(restored_pages.len(), 2);
+        assert_eq!(fs::read(&restored_pages[0].source_uri).expect("read p1"), p1);
+        assert_eq!(fs::read(&restored_pages[1].source_uri).expect("read p2"), p2);
     }
 }

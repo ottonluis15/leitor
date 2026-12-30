@@ -6,7 +6,8 @@
 - **Fase 2 — Motores de Leitura (Detalhes + Leitor em Tela Cheia):** ✅ **Concluída**
 - **Fase 3 — Anotações, Desenho Livre e Exportação em Markdown:** ✅ **Concluída**
 - **Fase 4 — Backup, Restauração, Relocalização e Polimento Final:** ✅ **Concluída**
-- **Última atualização:** 2026-12-23
+- **v0.6.0 — Zoom unificado, Tela cheia, Imagens como HQ e Tabelas de leitura:** ✅ **Concluída** (SQLite v6, `versionCode: 6000`)
+- **Última atualização:** 2026-12-30
 
 ---
 

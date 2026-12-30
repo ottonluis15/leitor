@@ -22,8 +22,12 @@ import type {
   DictionaryPairId,
   DictionaryPairInfo,
   DictionaryProgressEvent,
+  FolderImageInspection,
   FolderScanResult,
   HomeSummary,
+  ImageSubfolderMode,
+  ImportHistoryCandidate,
+  ImportHistoryResult,
   ImportItemRecord,
   ImportProgressEvent,
   ImportRunRecord,
@@ -32,6 +36,8 @@ import type {
   LibraryQuery,
   MediaType,
   ReadingProgressRecord,
+  ReadingTableRecord,
+  ReadingTableRowRecord,
   RegisteredBookResult,
   ReprocessSummary,
   SaveReadingProgressInput,
@@ -109,11 +115,41 @@ export const tauriApi = {
   importFiles(paths: string[]): Promise<ImportSummary> {
     return invoke<ImportSummary>('import_files', { paths });
   },
-  importFolder(path: string, includeSubdirs: boolean): Promise<ImportSummary> {
-    return invoke<ImportSummary>('import_folder', { path, includeSubdirs });
+  inspectFolderImageStructure(
+    path: string,
+    includeSubdirs: boolean,
+    displayNameOverride?: string | null,
+  ): Promise<FolderImageInspection> {
+    return invoke<FolderImageInspection>('inspect_folder_image_structure', {
+      path,
+      includeSubdirs,
+      displayNameOverride: displayNameOverride ?? null,
+    });
   },
-  pickAndImportFolder(includeSubdirs: boolean): Promise<ImportSummary | null> {
-    return invoke<ImportSummary | null>('pick_and_import_folder', { includeSubdirs });
+  pickFolderForImport(includeSubdirs: boolean): Promise<FolderImageInspection | null> {
+    return invoke<FolderImageInspection | null>('pick_folder_for_import', { includeSubdirs });
+  },
+  importFolder(
+    path: string,
+    includeSubdirs: boolean,
+    imageSubfolderMode?: ImageSubfolderMode,
+    displayNameOverride?: string | null,
+  ): Promise<ImportSummary> {
+    return invoke<ImportSummary>('import_folder', {
+      path,
+      includeSubdirs,
+      imageSubfolderMode: imageSubfolderMode ?? null,
+      displayNameOverride: displayNameOverride ?? null,
+    });
+  },
+  pickAndImportFolder(
+    includeSubdirs: boolean,
+    imageSubfolderMode?: ImageSubfolderMode,
+  ): Promise<ImportSummary | null> {
+    return invoke<ImportSummary | null>('pick_and_import_folder', {
+      includeSubdirs,
+      imageSubfolderMode: imageSubfolderMode ?? null,
+    });
   },
   pickAndImportFiles(): Promise<ImportSummary | null> {
     return invoke<ImportSummary | null>('pick_and_import_files');
@@ -253,6 +289,79 @@ export const tauriApi = {
   },
   onDictionaryProgress(handler: (event: DictionaryProgressEvent) => void): Promise<UnlistenFn> {
     return listen<DictionaryProgressEvent>('dictionary://progress', (event) => handler(event.payload));
+  },
+
+  // Tabelas de leitura
+  listReadingTables(): Promise<ReadingTableRecord[]> {
+    return invoke<ReadingTableRecord[]>('list_reading_tables');
+  },
+  ensureDefaultReadingTable(): Promise<ReadingTableRecord> {
+    return invoke<ReadingTableRecord>('ensure_default_reading_table');
+  },
+  createReadingTable(name: string, fieldsJson?: string | null): Promise<ReadingTableRecord> {
+    return invoke<ReadingTableRecord>('create_reading_table', {
+      name,
+      fieldsJson: fieldsJson ?? null,
+    });
+  },
+  updateReadingTable(
+    id: string,
+    patch: { name?: string | null; fieldsJson?: string | null },
+  ): Promise<ReadingTableRecord> {
+    return invoke<ReadingTableRecord>('update_reading_table', {
+      id,
+      name: patch.name ?? null,
+      fieldsJson: patch.fieldsJson ?? null,
+    });
+  },
+  duplicateReadingTable(id: string, newName?: string | null): Promise<ReadingTableRecord> {
+    return invoke<ReadingTableRecord>('duplicate_reading_table', {
+      id,
+      newName: newName ?? null,
+    });
+  },
+  softDeleteReadingTable(id: string): Promise<void> {
+    return invoke<void>('soft_delete_reading_table', { id });
+  },
+  restoreReadingTable(id: string): Promise<void> {
+    return invoke<void>('restore_reading_table', { id });
+  },
+  listReadingTableRows(tableId: string): Promise<ReadingTableRowRecord[]> {
+    return invoke<ReadingTableRowRecord[]>('list_reading_table_rows', { tableId });
+  },
+  createReadingTableRow(
+    tableId: string,
+    bookId: string | null,
+    valuesJson: string,
+  ): Promise<ReadingTableRowRecord> {
+    return invoke<ReadingTableRowRecord>('create_reading_table_row', {
+      tableId,
+      bookId,
+      valuesJson,
+    });
+  },
+  updateReadingTableRow(
+    rowId: string,
+    valuesJson: string,
+    editedFieldsJson?: string | null,
+  ): Promise<ReadingTableRowRecord> {
+    return invoke<ReadingTableRowRecord>('update_reading_table_row', {
+      rowId,
+      valuesJson,
+      editedFieldsJson: editedFieldsJson ?? null,
+    });
+  },
+  softDeleteReadingTableRow(rowId: string): Promise<void> {
+    return invoke<void>('soft_delete_reading_table_row', { rowId });
+  },
+  restoreReadingTableRow(rowId: string): Promise<void> {
+    return invoke<void>('restore_reading_table_row', { rowId });
+  },
+  listHistoryBooksForTable(tableId: string): Promise<ImportHistoryCandidate[]> {
+    return invoke<ImportHistoryCandidate[]>('list_history_books_for_table', { tableId });
+  },
+  importHistoryBooksIntoTable(tableId: string, bookIds: string[]): Promise<ImportHistoryResult> {
+    return invoke<ImportHistoryResult>('import_history_books_into_table', { tableId, bookIds });
   },
 
   // Diagnóstico e PoCs (Fase 0)

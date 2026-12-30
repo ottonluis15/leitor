@@ -2,10 +2,12 @@ pub mod annotations;
 pub mod books;
 pub mod collections;
 pub mod dictionary;
+pub mod image_books;
 pub mod imports;
 pub mod reader;
 pub mod reviews;
 pub mod settings;
+pub mod tables;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,7 +23,8 @@ const MIGRATION_0002: &str = include_str!("../../migrations/0002_soft_delete_boo
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_annotation_rects.sql");
 const MIGRATION_0004: &str = include_str!("../../migrations/0004_book_metadata_edited.sql");
 const MIGRATION_0005: &str = include_str!("../../migrations/0005_dictionary_history.sql");
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+const MIGRATION_0006: &str = include_str!("../../migrations/0006_v060_images_and_tables.sql");
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -176,6 +179,20 @@ fn apply_pragmas_and_migrations(conn: &Connection) -> Result<(), DbError> {
         tx.commit()?;
     }
 
+    if current_version < 6 {
+        // Desativa foreign_keys fora da transação para recriar `books` com novo CHECK de format.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let res = (|| -> Result<(), DbError> {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(MIGRATION_0006)?;
+            tx.execute_batch("PRAGMA user_version = 6;")?;
+            tx.commit()?;
+            Ok(())
+        })();
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        res?;
+    }
+
     Ok(())
 }
 
@@ -325,11 +342,15 @@ impl Database {
     ) -> Result<(usize, usize, usize), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         let mut stmt = conn.prepare(
-            "SELECT id, source_uri FROM books WHERE deleted_at IS NULL",
+            "SELECT id, source_uri, format FROM books WHERE deleted_at IS NULL",
         )?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
@@ -338,14 +359,26 @@ impl Database {
         let total_books = rows.len();
         let mut missing_count = 0usize;
 
-        for (id, source_uri) in rows {
-            let is_saf = source_uri.starts_with("content://")
-                || source_uri.trim_start().starts_with('{');
+        for (id, source_uri, format) in rows {
+            let effective_uri = if format == "imgdir" || format == "image" {
+                conn.query_row(
+                    "SELECT source_uri FROM book_image_pages WHERE book_id = ?1 ORDER BY page_index ASC LIMIT 1",
+                    params![id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .unwrap_or_else(|| source_uri.clone())
+            } else {
+                source_uri.clone()
+            };
+
+            let is_saf = effective_uri.starts_with("content://")
+                || effective_uri.trim_start().starts_with('{');
             let exists = if is_saf {
                 #[cfg(target_os = "android")]
                 {
                     use std::io::{Seek, SeekFrom};
-                    crate::fs_platform::open_source_file(app, &source_uri)
+                    crate::fs_platform::open_source_file(app, &effective_uri)
                         .and_then(|mut f| {
                             f.seek(SeekFrom::End(0))
                                 .map(|n| n > 0)
@@ -358,10 +391,10 @@ impl Database {
                     let _ = app;
                     false
                 }
-            } else if source_uri.starts_with("file://") {
+            } else if effective_uri.starts_with("file://") || effective_uri.starts_with("imgdir://") {
                 false
             } else {
-                std::fs::metadata(&source_uri)
+                std::fs::metadata(&effective_uri)
                     .map(|m| m.is_file() && m.len() > 0)
                     .unwrap_or(false)
             };
@@ -800,10 +833,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn migration_sets_schema_version_v5_and_wal() {
+    fn migration_sets_schema_version_v6_and_wal() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Database::open_file(&dir.path().join("leitor.db")).expect("open db");
-        assert_eq!(db.schema_version().expect("version"), 5);
+        assert_eq!(db.schema_version().expect("version"), LATEST_SCHEMA_VERSION);
         assert_eq!(db.journal_mode().expect("journal").to_lowercase(), "wal");
     }
 
@@ -827,9 +860,27 @@ pub(crate) mod tests {
         }
 
         let db = Database::open_file(&db_path).expect("upgrade to v5");
-        assert_eq!(db.schema_version().expect("v5"), 5);
+        assert_eq!(db.schema_version().expect("v6"), 6);
         let source = db.get_book_source("id-1").expect("preserved row");
         assert_eq!(source.title, "O Cortiço");
+
+        // Confirma integridade referencial, FTS5 e novos formatos imgdir/image após recriação da tabela books.
+        let conn = db.conn.lock().expect("lock");
+        let fk_violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check;", [], |r| r.get(0))
+            .expect("fk check");
+        assert_eq!(fk_violations, 0);
+        drop(conn);
+
+        let mut imgdir = sample_book("imgdir:///hq/vol1::", "h-imgdir", "HQ em Pasta");
+        imgdir.format = "imgdir".to_string();
+        imgdir.media_type = "comic".to_string();
+        imgdir.layout_type = "comic".to_string();
+        let (created_img, _) = db.register_or_get_book(&imgdir).expect("insert imgdir");
+        assert_eq!(created_img.format, "imgdir");
+
+        let fts_hits = db.search_books_fts("cortico").expect("fts rebuilt");
+        assert_eq!(fts_hits, vec!["id-1".to_string()]);
     }
 
     #[test]

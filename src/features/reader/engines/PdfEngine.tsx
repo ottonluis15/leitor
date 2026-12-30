@@ -140,7 +140,6 @@ const OfficialPdfTextLayer = memo(function OfficialPdfTextLayer({
     let cancelled = false;
     textLayerRef.current?.cancel();
     textLayerRef.current = null;
-    container.innerHTML = '';
 
     void doc
       .getPage(pageNumber)
@@ -148,6 +147,25 @@ const OfficialPdfTextLayer = memo(function OfficialPdfTextLayer({
         if (cancelled || !layerRef.current) return;
         const viewport = page.getViewport({ scale: cssScale });
         const el = layerRef.current;
+        const staging = document.createElement('div');
+        staging.style.setProperty('--scale-factor', String(viewport.scale));
+        staging.style.setProperty('--total-scale-factor', String(viewport.scale));
+        if (typeof pdfjsLib.setLayerDimensions === 'function') {
+          pdfjsLib.setLayerDimensions(staging, viewport);
+        } else {
+          staging.style.width = `${viewport.width}px`;
+          staging.style.height = `${viewport.height}px`;
+        }
+
+        const layer = new pdfjsLib.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container: staging,
+          viewport,
+        });
+        textLayerRef.current = layer;
+        await layer.render();
+        if (cancelled || !layerRef.current) return;
+
         el.style.setProperty('--scale-factor', String(viewport.scale));
         el.style.setProperty('--total-scale-factor', String(viewport.scale));
         if (typeof pdfjsLib.setLayerDimensions === 'function') {
@@ -156,14 +174,7 @@ const OfficialPdfTextLayer = memo(function OfficialPdfTextLayer({
           el.style.width = `${viewport.width}px`;
           el.style.height = `${viewport.height}px`;
         }
-
-        const layer = new pdfjsLib.TextLayer({
-          textContentSource: page.streamTextContent(),
-          container: el,
-          viewport,
-        });
-        textLayerRef.current = layer;
-        await layer.render();
+        el.replaceChildren(...Array.from(staging.childNodes));
       })
       .catch(() => {});
 
@@ -659,21 +670,23 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     [activeScrollRef, disableTapZones, onCenterTap, onSideTap],
   );
 
-  const { shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
-    containerRef: activeScrollRef,
-    contentRef: activeContentRef,
-    zoom,
-    minZoom: 0.5,
-    maxZoom: 3.5,
-    doubleTapZoom: 2,
-    drawMode: disableTapZones,
-    paginatedMode: flowMode === 'paginated',
-    onSingleTap: (x) => {
-      lastTouchHandledAtRef.current = performance.now();
-      handleTapAtClientX(x);
-    },
-    onZoomChange,
-  });
+  const { attachContainer, notifyRenderReady, shouldSuppressClick, gestureHandlers } =
+    useViewportZoomPan({
+      containerRef: activeScrollRef,
+      contentRef: activeContentRef,
+      zoom,
+      minZoom: 0.5,
+      maxZoom: 3.5,
+      doubleTapZoom: 2,
+      drawMode: disableTapZones,
+      paginatedMode: flowMode === 'paginated',
+      awaitRenderReady: flowMode === 'paginated',
+      onSingleTap: (x) => {
+        lastTouchHandledAtRef.current = performance.now();
+        handleTapAtClientX(x);
+      },
+      onZoomChange,
+    });
 
   useEffect(() => {
     onTextSelectedRef.current = onTextSelected;
@@ -1158,6 +1171,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
         } else {
           setSecondaryScale(0);
         }
+        notifyRenderReady();
 
         recordPerf({
           renderMs: Math.round(performance.now() - renderStart),
@@ -1274,6 +1288,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     computePaginatedScale,
     ensurePageAspect,
     isLandscapePdfPage,
+    notifyRenderReady,
   ]);
 
   // Garante desenho no 2º canvas quando o spread muda de 1 para 2 páginas.
@@ -1369,7 +1384,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     return (
       <div ref={stageRef} className="h-full w-full bg-bg">
         <div
-          ref={scrollContainerRef}
+          ref={attachContainer}
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
           {...gestureHandlers}
@@ -1443,7 +1458,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   return (
     <div ref={stageRef} className="relative h-full w-full bg-bg">
       <div
-        ref={paginatedScrollRef}
+        ref={attachContainer}
         onClick={handleContainerClick}
         {...gestureHandlers}
         style={{ touchAction: 'pan-x pan-y' }}

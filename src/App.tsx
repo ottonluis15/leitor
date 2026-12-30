@@ -15,6 +15,9 @@ const LibraryScreen = lazy(() =>
 const CollectionsScreen = lazy(() =>
   import('@/features/collections/CollectionsScreen').then((m) => ({ default: m.CollectionsScreen })),
 );
+const TablesScreen = lazy(() =>
+  import('@/features/tables/TablesScreen').then((m) => ({ default: m.TablesScreen })),
+);
 const BookDetailsScreen = lazy(() =>
   import('@/features/details/BookDetailsScreen').then((m) => ({ default: m.BookDetailsScreen })),
 );
@@ -76,6 +79,7 @@ function AppRoutes() {
         {route === 'library' && <LibraryScreen />}
         {route === 'favorites' && <LibraryScreen onlyFavorites />}
         {route === 'collections' && <CollectionsScreen />}
+        {route === 'tables' && <TablesScreen />}
         {route === 'details' && <BookDetailsScreen />}
         {route === 'annotations' && <AnnotationsScreen />}
         {route === 'import' && <ImportScreen />}

@@ -37,36 +37,13 @@ export const READER_SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['D'], description: 'Ativar ou sair do modo desenho' },
       { keys: ['Ctrl', 'Z'], description: 'Desfazer traço (Shift ou Ctrl+Y refaz)' },
       { keys: ['?'], description: 'Mostrar esta lista de atalhos' },
-      { keys: ['Esc'], description: 'Fechar painel, modal, desenho ou alternar barras' },
+      { keys: ['Esc'], description: 'Fechar painel, sair da tela cheia ou alternar barras' },
     ],
   },
 ];
 
-/**
- * Alterna tela cheia usando a API nativa do Tauri quando disponível,
- * com fallback para a Fullscreen API da WebView.
- */
-export async function toggleAppFullscreen(): Promise<boolean> {
-  try {
-    const tauriWindow = await import('@tauri-apps/api/window');
-    if (typeof tauriWindow.getCurrentWindow === 'function') {
-      const win = tauriWindow.getCurrentWindow();
-      const isFull = await win.isFullscreen();
-      await win.setFullscreen(!isFull);
-      return !isFull;
-    }
-  } catch {
-    // Fallback web fora do Tauri ou se a permissão não estiver disponível
-  }
-
-  try {
-    if (!document.fullscreenElement) {
-      await document.documentElement.requestFullscreen?.();
-      return true;
-    }
-    await document.exitFullscreen?.();
-    return false;
-  } catch {
-    return Boolean(document.fullscreenElement);
-  }
-}
+export {
+  getAppFullscreen,
+  setAppFullscreen,
+  toggleAppFullscreen,
+} from '@/services/fullscreenController';

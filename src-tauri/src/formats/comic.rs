@@ -43,11 +43,21 @@ pub struct ComicInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ComicChapter {
+    pub title: String,
+    pub start_page: usize,
+    pub page_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ComicMetadata {
     pub format: String,
     pub page_count: usize,
     pub page_names: Vec<String>,
     pub info: Option<ComicInfo>,
+    #[serde(default)]
+    pub chapters: Vec<ComicChapter>,
 }
 
 pub fn is_image_entry(name: &str) -> bool {
@@ -243,6 +253,7 @@ fn inspect_cbz_file(file: File) -> Result<ComicMetadata, ComicError> {
         page_count: page_names.len(),
         page_names,
         info: comic_info,
+        chapters: Vec::new(),
     })
 }
 
@@ -309,6 +320,7 @@ fn inspect_cb7_file(file: File) -> Result<ComicMetadata, ComicError> {
         page_count: page_names.len(),
         page_names,
         info: comic_info,
+        chapters: Vec::new(),
     })
 }
 
@@ -388,6 +400,7 @@ fn inspect_cbr_file(file: File) -> Result<ComicMetadata, ComicError> {
         page_count: page_names.len(),
         page_names,
         info: comic_info,
+        chapters: Vec::new(),
     })
 }
 

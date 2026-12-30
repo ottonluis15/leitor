@@ -8,6 +8,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
+  Table2,
 } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { getDictionary } from '@/i18n';
@@ -23,6 +24,7 @@ export function SidebarDesktop() {
     { id: 'library', label: dict.nav.library, icon: Library },
     { id: 'favorites', label: dict.nav.favorites, icon: Heart },
     { id: 'collections', label: dict.nav.collections, icon: FolderKanban },
+    { id: 'tables', label: dict.nav.tables, icon: Table2 },
     { id: 'annotations', label: dict.nav.annotations, icon: Highlighter },
   ];
 

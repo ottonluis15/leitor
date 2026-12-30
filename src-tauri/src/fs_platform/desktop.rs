@@ -4,7 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use walkdir::WalkDir;
 
-use super::{is_supported_extension, FolderEntry, PlatformStorage, ReadSeek, StorageError};
+use super::{is_supported_or_image_extension, FolderEntry, PlatformStorage, ReadSeek, StorageError};
 
 pub struct DesktopStorage;
 
@@ -65,13 +65,20 @@ impl PlatformStorage for DesktopStorage {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64);
 
+            let relative_dir = path
+                .parent()
+                .and_then(|p| p.strip_prefix(root).ok())
+                .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+
             entries.push(FolderEntry {
                 uri: path.to_string_lossy().to_string(),
                 file_name,
-                supported: is_supported_extension(&extension),
+                supported: is_supported_or_image_extension(&extension),
                 extension,
                 size: metadata.len(),
                 modified_at,
+                relative_dir,
             });
         }
 

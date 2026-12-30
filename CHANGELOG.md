@@ -2,6 +2,25 @@
 
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 
+## [0.6.0] - 2026-12-30
+
+### Adicionado
+- **Módulo unificado de zoom (`zoomController.ts` + `useUnifiedZoom`):** centraliza a lógica de pinça, `Ctrl + rolagem`, toque duplo e atalhos (`Ctrl +/-/0`) para todos os formatos (PDF, EPUB, MOBI, AZW3, FB2, TXT, CBZ, CBR, CB7 e imagens).
+- **Zoom em livros refluíveis preservando a posição:** `Ctrl + rolagem` (dentro do iframe e nas margens externas) e pinça de 2 dedos alteram `fontSizePx` (`12–36 px`) e reancoram o CFI ou fração de leitura após o re-layout.
+- **Botão de tela cheia no leitor (Desktop e Android):** novo `fullscreenController.ts`, botão `Maximize2`/`Minimize2` com tooltip no `ReaderTopBar`, suporte a `F11` e `Esc` para sair no desktop e modo imersivo real no Android (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`, ocultando status bar e barra de navegação), restaurando automaticamente ao sair do leitor ou destruir a Activity.
+- **Imagens como HQ (`PNG`, `JPG`, `JPEG`, `WEBP`, `GIF`, `AVIF`):** migração SQLite **v6** (`0006_v060_images_and_tables.sql`) ampliando `books.format` (`imgdir` e `image`) e criando `book_image_pages`; importação de pastas/arquivos de imagens em ordem natural com a primeira imagem como capa, escolha em modal entre **subpastas como capítulos** (integradas ao sumário e navegação anterior/próximo capítulo) ou **subpastas como obras separadas**, suporte no protocolo `book://` (com sniffing AVIF e fallback de miniatura/capa via `<canvas>`) e backup/restauração com e sem os arquivos.
+- **Área "Tabelas" de leitura:** nova rota acessível pela barra lateral desktop, trilho tablet e barra inferior mobile, com tabelas `reading_tables` e `reading_table_rows` no SQLite (incluídas automaticamente no backup). Inclui múltiplas tabelas (criar, renomear, duplicar e excluir com desfazer), campos padrão (`Nº` automático, `Título`, `Status de leitura`, `Tipo`, `Observação`), campos personalizados (`Texto`, `Número`, `Data`, `Seleção` com cores de contraste automático e `Caixa de marcar`), reordenação de colunas por arraste ou botões, busca global, filtros, ordenação tipada, visão em **Tabela** (com coluna `Título` fixa no scroll mobile) ou **Cartões** e **Importar do histórico** sem duplicar linhas nem sobrescrever campos editados.
+- **VersionCode Android incrementado:** atualizado para `6000` em `src-tauri/tauri.conf.json`.
+
+### Alterado
+- **Navegação principal:** adicionado o item **Tabelas** em `SidebarDesktop`, `RailTablet` e `BottomNavMobile`.
+- **Reconciliação de arquivos após backup:** para obras `imgdir`/`image`, verifica a existência e tamanho da primeira página em `book_image_pages`.
+
+### Corrigido
+- **`Ctrl + rolagem` que falhava em PDF, HQ e margens externas:** trocado o `useEffect([containerRef])` em `useViewportZoomPan` por callback-ref (`attachContainer`), garantindo listeners nativos `wheel` e `touchmove` (`passive: false`) ativos após o carregamento assíncrono e ao alternar entre paginado e contínuo.
+- **Pinça que piscava durante o gesto e ao soltar no Android:** adicionada troca atômica (`awaitRenderReady` + `notifyRenderReady` no `PdfEngine`), mantendo o `transform` GPU congelado até a versão nítida terminar de renderizar offscreen; `OfficialPdfTextLayer` agora também só substitui o DOM quando o novo `TextLayer` fica pronto.
+- **Pinça que não funcionava em PDF:** removido o retorno antecipado sobre `[data-pdf-text]` em `onPointerDown`, permitindo registrar dois dedos sobre o texto do PDF para iniciar a pinça (cancelando seleção ativa) enquanto um único dedo mantém a seleção livre em zoom 100%.
+
 ## [0.5.0] - 2026-12-29
 
 ### Adicionado

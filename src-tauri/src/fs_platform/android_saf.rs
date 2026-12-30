@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use tauri::AppHandle;
 use tauri_plugin_android_fs::{AndroidFsExt, Entry, FsUri};
 
-use super::{is_supported_extension, FolderEntry, PlatformStorage, ReadSeek, StorageError};
+use super::{is_supported_or_image_extension, FolderEntry, PlatformStorage, ReadSeek, StorageError};
 
 pub fn parse_fs_uri(raw: &str) -> Result<FsUri, StorageError> {
     let trimmed = raw.trim();
@@ -141,10 +141,11 @@ impl AndroidSafStorage {
             out.push(FolderEntry {
                 uri: serialized_uri,
                 file_name: name,
-                supported: is_supported_extension(&extension),
+                supported: is_supported_or_image_extension(&extension),
                 extension,
                 size: len,
                 modified_at: None,
+                relative_dir: String::new(),
             });
         }
         Ok(out)
@@ -154,6 +155,7 @@ impl AndroidSafStorage {
         &self,
         uri: &FsUri,
         include_subdirs: bool,
+        rel_prefix: &str,
         out: &mut Vec<FolderEntry>,
     ) -> Result<(), StorageError> {
         let api = self.app.android_fs();
@@ -184,14 +186,24 @@ impl AndroidSafStorage {
                     out.push(FolderEntry {
                         uri: serialized_uri,
                         file_name: name,
-                        supported: is_supported_extension(&extension),
+                        supported: is_supported_or_image_extension(&extension),
                         extension,
                         size: len,
                         modified_at,
+                        relative_dir: rel_prefix.to_string(),
                     });
                 }
-                Entry::Dir { uri: sub_uri, .. } if include_subdirs => {
-                    self.walk_dir_uri(&sub_uri, true, out)?;
+                Entry::Dir {
+                    uri: sub_uri,
+                    name: dir_name,
+                    ..
+                } if include_subdirs => {
+                    let next_prefix = if rel_prefix.is_empty() {
+                        dir_name
+                    } else {
+                        format!("{rel_prefix}/{dir_name}")
+                    };
+                    self.walk_dir_uri(&sub_uri, true, &next_prefix, out)?;
                 }
                 Entry::Dir { .. } => {}
             }
@@ -209,7 +221,7 @@ impl PlatformStorage for AndroidSafStorage {
     ) -> Result<Vec<FolderEntry>, StorageError> {
         let uri = parse_fs_uri(folder_uri)?;
         let mut results = Vec::new();
-        self.walk_dir_uri(&uri, include_subdirs, &mut results)?;
+        self.walk_dir_uri(&uri, include_subdirs, "", &mut results)?;
         Ok(results)
     }
 

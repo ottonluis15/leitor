@@ -39,7 +39,11 @@ import {
   computeComfortOverlays,
   resolveAndroidTargetBrightness,
 } from './visualComfort';
-import { toggleAppFullscreen } from './readerShortcuts';
+import {
+  getAppFullscreen,
+  setAppFullscreen,
+} from '@/services/fullscreenController';
+import { computeShortcutZoom } from './zoomController';
 const ReflowEngine = lazy(() =>
   import('./engines/ReflowEngine').then((m) => ({ default: m.ReflowEngine })),
 );
@@ -97,6 +101,7 @@ export function ReaderScreen() {
   const [drawWidthScale, setDrawWidthScale] = useState(1);
   const [drawStabilizer, setDrawStabilizer] = useState<StabilizerLevel>('smooth');
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const engineRef = useRef<ReaderHandle | null>(null);
@@ -155,17 +160,35 @@ export function ReaderScreen() {
     };
   }, [isAndroid]);
 
-  // Modo imersivo automático no Android em paisagem touch (ou quando HUD está oculta).
+  // Sincroniza estado de tela cheia (Desktop) e modo imersivo (Android), restaurando ao sair do leitor.
   useEffect(() => {
-    if (viewport.isTouchLandscape || (!hudVisible && (viewport.isMobile || viewport.isTablet))) {
-      setAndroidImmersiveMode(viewport.isTouchLandscape && !hudVisible);
+    let active = true;
+    void getAppFullscreen().then((val) => {
+      if (active) setIsFullscreen(val);
+    });
+    const onFullscreenChange = () => {
+      if (!isAndroid) {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      active = false;
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      void setAppFullscreen(false);
+      setAndroidImmersiveMode(false);
+    };
+  }, [isAndroid]);
+
+  // Modo imersivo no Android: segue o botão Tela cheia explícito ou paisagem touch sem HUD.
+  useEffect(() => {
+    if (!isAndroid) return;
+    if (isFullscreen || (viewport.isTouchLandscape && !hudVisible)) {
+      setAndroidImmersiveMode(true);
     } else {
       setAndroidImmersiveMode(false);
     }
-    return () => {
-      setAndroidImmersiveMode(false);
-    };
-  }, [viewport.isTouchLandscape, viewport.isMobile, viewport.isTablet, hudVisible]);
+  }, [isAndroid, isFullscreen, viewport.isTouchLandscape, hudVisible]);
 
   const activePalette = useMemo(
     () =>
@@ -272,6 +295,8 @@ export function ReaderScreen() {
   const handleBack = useCallback(() => {
     restoreAndroidScreenBrightness();
     setAndroidSuppressSelectionMenu(false);
+    void setAppFullscreen(false);
+    setIsFullscreen(false);
     const elapsedSec = Math.max(0, Math.round((Date.now() - sessionStartRef.current) / 1000));
     const anchor = peekAnchorRef.current;
     // Se sair enquanto folheava, salva o tempo na posição original sem corromper o progresso.
@@ -357,22 +382,31 @@ export function ReaderScreen() {
     [book, isTauri],
   );
 
+  const handleToggleFullscreen = useCallback(async () => {
+    const next = await setAppFullscreen(!isFullscreen);
+    setIsFullscreen(next);
+  }, [isFullscreen]);
+
+  const handleSetReflowFontSize = useCallback(
+    (nextSize: number) => {
+      const clamped = Math.max(12, Math.min(36, Math.round(nextSize)));
+      void updateReaderPrefs({ fontSizePx: clamped });
+    },
+    [updateReaderPrefs],
+  );
+
   const handleAdjustZoom = useCallback(
     (delta: number | 'reset') => {
       if (!book) return;
+      const action: 'in' | 'out' | 'reset' =
+        delta === 'reset' ? 'reset' : delta > 0 ? 'in' : 'out';
       if (book.layoutType === 'reflowable') {
-        const nextSize =
-          delta === 'reset'
-            ? 18
-            : Math.max(12, Math.min(36, settings.readerPrefs.fontSizePx + (delta > 0 ? 1 : -1)));
+        const nextSize = computeShortcutZoom(settings.readerPrefs.fontSizePx, action, 'reflow');
         void updateReaderPrefs({ fontSizePx: nextSize });
         return;
       }
       const currentZoom = perBookPrefs.zoom ?? 1;
-      const nextZoom =
-        delta === 'reset'
-          ? 1
-          : Math.max(0.5, Math.min(4, Math.round((currentZoom + delta) * 100) / 100));
+      const nextZoom = computeShortcutZoom(currentZoom, action, 'spatial');
       handleChangePerBookPrefs({ zoom: nextZoom });
     },
     [book, settings.readerPrefs.fontSizePx, perBookPrefs.zoom, updateReaderPrefs, handleChangePerBookPrefs],
@@ -683,6 +717,9 @@ export function ReaderScreen() {
           setLeftOpen(false);
           setAppearanceOpen(false);
           setSearchOpen(false);
+        } else if (isFullscreen) {
+          void setAppFullscreen(false);
+          setIsFullscreen(false);
         } else {
           setHudVisible((v) => !v);
         }
@@ -691,7 +728,7 @@ export function ReaderScreen() {
 
       if (e.key === 'F11') {
         e.preventDefault();
-        void toggleAppFullscreen();
+        void handleToggleFullscreen();
         return;
       }
 
@@ -784,6 +821,8 @@ export function ReaderScreen() {
       leftOpen,
       appearanceOpen,
       searchOpen,
+      isFullscreen,
+      handleToggleFullscreen,
       handleAdjustZoom,
       handleRedoStroke,
       handleUndoStroke,
@@ -849,7 +888,7 @@ export function ReaderScreen() {
   const isBookmarked = Boolean(
     location && bookmarks.some((b) => b.locatorValue === location.locatorValue),
   );
-  const hasChapters = toc.length > 0 && book.layoutType !== 'comic';
+  const hasChapters = toc.length > 0;
   const getPageThumbnail =
     book.layoutType === 'reflowable'
       ? undefined
@@ -883,6 +922,7 @@ export function ReaderScreen() {
         isBookmarked={isBookmarked}
         drawMode={drawMode}
         peekActive={Boolean(peekAnchor)}
+        isFullscreen={isFullscreen}
         showShortcutsButton={viewport.isDesktop}
         onBack={handleBack}
         onToggleLeftPanel={() => setLeftOpen(true)}
@@ -890,6 +930,7 @@ export function ReaderScreen() {
         onToggleBookmark={() => void handleToggleBookmark()}
         onToggleDrawMode={handleToggleDrawMode}
         onTogglePeek={handleTogglePeek}
+        onToggleFullscreen={() => void handleToggleFullscreen()}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onToggleAppearance={() => setAppearanceOpen(true)}
       />
@@ -930,6 +971,7 @@ export function ReaderScreen() {
                 onKeyDown={handleReaderKeyDown}
                 onDoubleTapZoom={() => handleAdjustZoom(settings.readerPrefs.fontSizePx >= 24 ? 'reset' : 1)}
                 onWheelZoom={(dir) => handleAdjustZoom(dir)}
+                onFontSizeChange={handleSetReflowFontSize}
               />
             )}
 
@@ -975,6 +1017,7 @@ export function ReaderScreen() {
                 isOledTheme={settings.themeId === 'oled'}
                 onZoomChange={(nextZoom) => handleChangePerBookPrefs({ zoom: nextZoom })}
                 onLocationChange={setLocation}
+                onTocLoaded={setToc}
                 onThumbnailsLoaded={setThumbnails}
                 onCenterTap={() => setHudVisible((v) => !v)}
                 onSideTap={handleSideTap}

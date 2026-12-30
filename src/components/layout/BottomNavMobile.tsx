@@ -1,4 +1,4 @@
-import { Highlighter, Home, Library, Settings } from 'lucide-react';
+import { Highlighter, Home, Library, Settings, Table2 } from 'lucide-react';
 import { getDictionary } from '@/i18n';
 import { useAppStore, type AppRoute } from '@/state/useAppStore';
 
@@ -14,6 +14,7 @@ export function BottomNavMobile() {
       icon: Library,
       match: ['library', 'favorites', 'collections'],
     },
+    { id: 'tables', label: dict.nav.tables, icon: Table2, match: ['tables'] },
     { id: 'annotations', label: dict.nav.annotations, icon: Highlighter, match: ['annotations'] },
     { id: 'settings', label: dict.nav.settings, icon: Settings, match: ['settings', 'poc'] },
   ];

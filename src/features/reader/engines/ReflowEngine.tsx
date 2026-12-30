@@ -27,6 +27,10 @@ import {
   computeVisibleTapRatio,
   flattenToc,
 } from '../readerProgress';
+import {
+  accumulateWheelFontDelta,
+  computeReflowFontFromScale,
+} from '../zoomController';
 import { buildReflowCss } from '../readerStyles';
 import { createTxtFoliateBook, type TxtFoliateBook } from '../txtBookAdapter';
 import type { ReaderHandle, ReaderLocation, ReaderSearchHit, TocItem } from '../readerTypes';
@@ -51,6 +55,7 @@ interface ReflowEngineProps {
   onKeyDown?: (event: KeyboardEvent) => void;
   onDoubleTapZoom?: (dir: 'in' | 'out') => void;
   onWheelZoom?: (delta: 1 | -1) => void;
+  onFontSizeChange?: (nextFontPx: number) => void;
 }
 
 const MAX_SINGLE_GET_BYTES = 60 * 1024 * 1024;
@@ -236,9 +241,11 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onKeyDown,
     onDoubleTapZoom,
     onWheelZoom,
+    onFontSizeChange,
   },
   ref,
 ) {
+  const outerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<View | null>(null);
   const txtBookRef = useRef<TxtFoliateBook | null>(null);
@@ -254,6 +261,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
   const turnPulseTimerRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
+  const prevFontSizeRef = useRef(prefs.fontSizePx);
   const systemReduced = useReducedMotion();
 
   const [loading, setLoading] = useState(true);
@@ -273,6 +282,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onKeyDown,
     onDoubleTapZoom,
     onWheelZoom,
+    onFontSizeChange,
+    fontSizePx: prefs.fontSizePx,
     annotations,
     pageTurnAnimation: prefs.pageTurnAnimation,
     flowMode,
@@ -289,6 +300,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       onKeyDown,
       onDoubleTapZoom,
       onWheelZoom,
+      onFontSizeChange,
+      fontSizePx: prefs.fontSizePx,
       annotations,
       pageTurnAnimation: prefs.pageTurnAnimation,
       flowMode,
@@ -583,14 +596,27 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         callbacksRef.current.onKeyDown?.(keyEv);
       });
 
-      // PC: Ctrl+rolagem do mouse altera o tamanho da fonte sem dar zoom na interface (Item 9).
+      // PC: Ctrl+rolagem do mouse altera o tamanho da fonte com acumulador suave (Itens 1 e zoom unificado).
       doc.addEventListener(
         'wheel',
         (wEv: WheelEvent) => {
-          if (wEv.ctrlKey || wEv.metaKey) {
-            wEv.preventDefault();
-            wEv.stopPropagation();
-            callbacksRef.current.onWheelZoom?.(wEv.deltaY < 0 ? 1 : -1);
+          if (!(wEv.ctrlKey || wEv.metaKey)) return;
+          wEv.preventDefault();
+          wEv.stopPropagation();
+          const { steps, remainder } = accumulateWheelFontDelta(wheelAccumRef.current, wEv.deltaY, 40);
+          wheelAccumRef.current = remainder;
+          if (steps !== 0) {
+            if (callbacksRef.current.onFontSizeChange) {
+              const next = Math.max(12, Math.min(36, callbacksRef.current.fontSizePx + steps));
+              if (next !== callbacksRef.current.fontSizePx) {
+                callbacksRef.current.onFontSizeChange(next);
+              }
+            } else {
+              const dir: 1 | -1 = steps > 0 ? 1 : -1;
+              for (let i = 0; i < Math.abs(steps); i += 1) {
+                callbacksRef.current.onWheelZoom?.(dir);
+              }
+            }
           }
         },
         { passive: false },
@@ -620,10 +646,42 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       let touchStartY = 0;
       let touchStartRatio: number | null = null;
       let touchMoved = false;
+      let pinchActive = false;
+      let pinchStartDist = 0;
+      let pinchStartFontPx = 18;
+      let pinchLastRatio = 1;
+
+      const resetHostPinchPreview = () => {
+        const h = hostRef.current;
+        if (!h) return;
+        h.style.transform = '';
+        h.style.transformOrigin = '';
+        h.style.willChange = '';
+      };
 
       doc.addEventListener(
         'touchstart',
         (te: TouchEvent) => {
+          if (te.touches.length >= 2) {
+            const a = te.touches[0]!;
+            const b = te.touches[1]!;
+            pinchActive = true;
+            pinchStartDist = Math.max(12, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
+            pinchStartFontPx = callbacksRef.current.fontSizePx;
+            pinchLastRatio = 1;
+            touchMoved = true;
+            lastTouchDragAtRef.current = performance.now();
+            if (singleTapTimerRef.current !== null) {
+              window.clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = null;
+            }
+            try {
+              doc.defaultView?.getSelection()?.removeAllRanges();
+            } catch {
+              // Ignora
+            }
+            return;
+          }
           const t = te.touches[0];
           if (t) {
             touchStartX = t.clientX;
@@ -645,6 +703,20 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       doc.addEventListener(
         'touchmove',
         (te: TouchEvent) => {
+          if (te.touches.length >= 2 && pinchActive) {
+            te.preventDefault();
+            const a = te.touches[0]!;
+            const b = te.touches[1]!;
+            const currDist = Math.max(12, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
+            pinchLastRatio = Math.max(0.65, Math.min(1.65, currDist / pinchStartDist));
+            const h = hostRef.current;
+            if (h) {
+              h.style.transformOrigin = 'center center';
+              h.style.willChange = 'transform';
+              h.style.transform = `scale(${pinchLastRatio.toFixed(4)})`;
+            }
+            return;
+          }
           const t = te.touches[0];
           if (t && Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 12) {
             touchMoved = true;
@@ -656,7 +728,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
             setInkVisible(false);
           }
         },
-        { passive: true },
+        { passive: false },
       );
 
       doc.addEventListener('mouseup', () => {
@@ -666,6 +738,18 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       // Captura de toque unificada diretamente no touchend (Itens 11, 13 e 14):
       // sem depender do `click` sintético bloqueado por `relocate` espúrio!
       doc.addEventListener('touchend', (te: TouchEvent) => {
+        if (pinchActive) {
+          if (te.touches.length < 2) {
+            pinchActive = false;
+            resetHostPinchPreview();
+            const nextFontPx = computeReflowFontFromScale(pinchStartFontPx, pinchLastRatio);
+            lastTouchHandledAtRef.current = performance.now();
+            if (nextFontPx !== pinchStartFontPx) {
+              callbacksRef.current.onFontSizeChange?.(nextFontPx);
+            }
+          }
+          return;
+        }
         const target = te.target as HTMLElement | null;
         if (touchMoved) {
           lastTouchDragAtRef.current = performance.now();
@@ -924,10 +1008,16 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     }
   }, [annotations, loading]);
 
-  // Atualiza estilos, tema, fluxo, colunas duplas e animação em tempo real sem reabrir o arquivo
+  // Atualiza estilos, tema, fluxo, colunas duplas e animação em tempo real sem reabrir o arquivo,
+  // preservando a posição de leitura quando `fontSizePx` muda.
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !view.renderer) return;
+    const fontChanged = prevFontSizeRef.current !== prefs.fontSizePx;
+    prevFontSizeRef.current = prefs.fontSizePx;
+    const savedLocator = fontChanged ? lastLocRef.current?.locatorValue : null;
+    const savedFrac = fontChanged ? lastLocRef.current?.fallbackFraction : null;
+
     view.renderer.setAttribute('flow', flowMode === 'scrolled' ? 'scrolled' : 'paginated');
     view.renderer.setAttribute('max-column-count', doublePage ? '2' : '1');
     if (prefs.pageTurnAnimation && !systemReduced) {
@@ -936,7 +1026,46 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       view.renderer.removeAttribute('animated');
     }
     view.renderer.setStyles?.(buildReflowCss(palette, prefs));
+
+    if (fontChanged && savedLocator) {
+      window.requestAnimationFrame(() => {
+        if (viewRef.current !== view) return;
+        if (savedLocator.startsWith('epubcfi(')) {
+          void view.goTo(savedLocator);
+        } else if (typeof savedFrac === 'number' && Number.isFinite(savedFrac)) {
+          void view.goToFraction(Math.max(0, Math.min(1, savedFrac)));
+        }
+      });
+    }
   }, [palette, prefs, flowMode, doublePage, systemReduced]);
+
+  // Captura Ctrl+rolagem fora do iframe (margens/shadow DOM do foliate-view).
+  useEffect(() => {
+    const outer = outerRef.current;
+    if (!outer) return;
+    const onOuterWheel = (wEv: WheelEvent) => {
+      if (!(wEv.ctrlKey || wEv.metaKey)) return;
+      wEv.preventDefault();
+      wEv.stopPropagation();
+      const { steps, remainder } = accumulateWheelFontDelta(wheelAccumRef.current, wEv.deltaY, 40);
+      wheelAccumRef.current = remainder;
+      if (steps !== 0) {
+        if (callbacksRef.current.onFontSizeChange) {
+          const next = Math.max(12, Math.min(36, callbacksRef.current.fontSizePx + steps));
+          if (next !== callbacksRef.current.fontSizePx) {
+            callbacksRef.current.onFontSizeChange(next);
+          }
+        } else {
+          const dir: 1 | -1 = steps > 0 ? 1 : -1;
+          for (let i = 0; i < Math.abs(steps); i += 1) {
+            callbacksRef.current.onWheelZoom?.(dir);
+          }
+        }
+      }
+    };
+    outer.addEventListener('wheel', onOuterWheel, { passive: false });
+    return () => outer.removeEventListener('wheel', onOuterWheel);
+  }, []);
 
   // Re-alinha colunas/zonas de toque e âncoras após rotação de tela no Android.
   useEffect(() => {
@@ -977,6 +1106,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
 
   return (
     <div
+      ref={outerRef}
       className="relative h-full w-full overflow-hidden"
       style={{ backgroundColor: palette.bg }}
       onClick={handleHostClick}

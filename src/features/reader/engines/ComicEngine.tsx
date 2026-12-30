@@ -31,7 +31,7 @@ import {
   isLandscapeDimension,
   orderSpreadPages,
 } from '../spreadLayout';
-import type { ReaderHandle, ReaderLocation } from '../readerTypes';
+import type { ReaderHandle, ReaderLocation, TocItem } from '../readerTypes';
 
 interface ComicEngineProps {
   book: BookItem;
@@ -48,6 +48,7 @@ interface ComicEngineProps {
   isOledTheme?: boolean;
   onZoomChange?: (zoom: number) => void;
   onLocationChange: (loc: ReaderLocation) => void;
+  onTocLoaded?: (toc: TocItem[]) => void;
   onThumbnailsLoaded: (thumbs: Array<{ index: number; label: string; src: string }>) => void;
   onCenterTap?: () => void;
   onSideTap?: (side: 'left' | 'right') => void;
@@ -83,6 +84,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     isOledTheme = false,
     onZoomChange,
     onLocationChange,
+    onTocLoaded,
     onThumbnailsLoaded,
     onCenterTap,
     onSideTap,
@@ -132,7 +134,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     [activeScrollRef, disableTapZones, onCenterTap, onSideTap],
   );
 
-  const { shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
+  const { attachContainer, shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
     containerRef: activeScrollRef,
     contentRef: activeContentRef,
     zoom,
@@ -172,14 +174,37 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
 
   const total = meta?.pageCount ?? 0;
 
+  const chapterItems = useMemo(() => meta?.chapters ?? [], [meta?.chapters]);
+  const chapterItemsRef = useRef(chapterItems);
+  useEffect(() => {
+    chapterItemsRef.current = chapterItems;
+  }, [chapterItems]);
+
   const emitLocation = useCallback(
     (idx: number, count: number) => {
       if (count <= 0) return;
       const currentPage = idx + 1;
+      const chapters = chapterItemsRef.current;
+      let activeChapter: { title: string; startPage: number; pageCount: number } | null = null;
+      for (const ch of chapters) {
+        if (idx >= ch.startPage) activeChapter = ch;
+        else break;
+      }
+      const chapterProgress = activeChapter
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(((idx - activeChapter.startPage + 1) / Math.max(1, activeChapter.pageCount)) * 100),
+            ),
+          )
+        : null;
       onLocationChange({
         locatorType: 'comic_page',
         locatorValue: String(idx),
-        chapterTitle: null,
+        chapterTitle: activeChapter?.title ?? null,
+        chapterHref: activeChapter ? String(activeChapter.startPage) : null,
+        chapterProgress,
         currentPage,
         totalPages: count,
         percentage: computePagePercentage(currentPage, count),
@@ -366,6 +391,24 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
   useImperativeHandle(ref, () => ({
     prev: () => stepBySpread(-1),
     next: () => stepBySpread(1),
+    prevChapter: () => {
+      const chapters = chapterItemsRef.current;
+      if (chapters.length === 0) return;
+      const cur = pageIdxRef.current;
+      const idx = chapters.findIndex((c, i) => {
+        const nextStart = chapters[i + 1]?.startPage ?? total;
+        return cur >= c.startPage && cur < nextStart;
+      });
+      const target = idx > 0 ? chapters[idx - 1] : chapters[0];
+      if (target) void commitSpreadForTarget(target.startPage);
+    },
+    nextChapter: () => {
+      const chapters = chapterItemsRef.current;
+      if (chapters.length === 0) return;
+      const cur = pageIdxRef.current;
+      const next = chapters.find((c) => c.startPage > cur);
+      if (next) void commitSpreadForTarget(next.startPage);
+    },
     goToPage: (page: number) => void commitSpreadForTarget(page - 1),
     goToLocator: (locator: string) => {
       const parsed = Number.parseInt(locator, 10);
@@ -439,6 +482,17 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
         displayedPagesRef.current = initPages;
         setPageIdx(start);
         pageIdxRef.current = start;
+        const loadedChapters = loaded.chapters ?? [];
+        chapterItemsRef.current = loadedChapters;
+        if (onTocLoaded) {
+          const tocItems: TocItem[] = loadedChapters.map((ch) => ({
+            label: ch.title,
+            href: String(ch.startPage),
+            pageNumber: ch.startPage + 1,
+            fraction: loaded.pageCount > 0 ? (ch.startPage + 1) / loaded.pageCount : null,
+          }));
+          onTocLoaded(tocItems);
+        }
         emitLocation(start, loaded.pageCount);
         setLoading(false);
         recordPerf({
@@ -602,7 +656,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     return (
       <div ref={stageRef} className="h-full w-full bg-bg">
         <div
-          ref={scrollContainerRef}
+          ref={attachContainer}
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
           {...gestureHandlers}
@@ -824,7 +878,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
   return (
     <div ref={stageRef} className="relative h-full w-full bg-bg">
       <div
-        ref={paginatedScrollRef}
+        ref={attachContainer}
         onClick={handleContainerClick}
         {...gestureHandlers}
         style={{ touchAction: 'pan-x pan-y' }}

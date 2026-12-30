@@ -14,7 +14,7 @@ use zip::ZipArchive;
 
 use crate::cache::covers::CoverSize;
 
-use crate::formats::comic::extract_comic_page_from_file;
+use crate::formats::comic::{extract_comic_page_from_file, mime_for_image_name};
 use crate::fs_platform::open_source_file;
 use crate::security::archive_guard::{
     read_bounded, validate_entry_path, validate_entry_size, MAX_IMAGE_ENTRY_BYTES,
@@ -370,6 +370,39 @@ fn handle_epub_entry(
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+fn read_image_book_page_bytes(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    book_id: &str,
+    page_index: usize,
+) -> Result<(String, Vec<u8>), String> {
+    let page = state
+        .db
+        .get_book_image_page(book_id, page_index)
+        .map_err(|e| e.to_string())?;
+    let mut file = open_source_file(Some(app), &page.source_uri)
+        .map_err(|e| format!("Imagem inacessível para {book_id}: {e}"))?;
+    let size = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    if size == 0 {
+        return Err("Arquivo de imagem vazio (0 bytes).".to_string());
+    }
+    if size > MAX_IMAGE_ENTRY_BYTES {
+        return Err("Imagem excede o limite de tamanho permitido.".to_string());
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; size as usize];
+    file.read_exact(&mut buf).map_err(|e| e.to_string())?;
+    let mime = {
+        let sniffed = sniff_image_mime(&buf);
+        if sniffed == "application/octet-stream" {
+            mime_for_image_name(&page.page_name)
+        } else {
+            sniffed
+        }
+    };
+    Ok((mime.to_string(), buf))
+}
+
 fn handle_comic_page(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -391,19 +424,26 @@ fn handle_comic_page(
             .unwrap_or_else(|_| Response::new(Vec::new()));
     }
 
-    let file = match open_source_file(Some(app), source_uri) {
-        Ok(f) => f,
-        Err(e) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                &format!("Arquivo original inacessível para {book_id}: {e}"),
-            )
-        }
+    let extracted = if format == "imgdir" || format == "image" {
+        read_image_book_page_bytes(app, state, book_id, page_index)
+    } else {
+        let file = match open_source_file(Some(app), source_uri) {
+            Ok(f) => f,
+            Err(e) => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    &format!("Arquivo original inacessível para {book_id}: {e}"),
+                )
+            }
+        };
+        extract_comic_page_from_file(file, format, page_index).map_err(|e| e.to_string())
     };
 
-    match extract_comic_page_from_file(file, format, page_index) {
+    match extracted {
         Ok((mime, data)) => {
-            let _ = state.page_cache.put(&cache_key, &data);
+            if format != "imgdir" && format != "image" {
+                let _ = state.page_cache.put(&cache_key, &data);
+            }
             with_cors(Response::builder())
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, mime)
@@ -440,29 +480,41 @@ fn handle_comic_thumb(
             .unwrap_or_else(|_| Response::new(Vec::new()));
     }
 
-    let page_key = format!("comic:{content_hash}:page:{page_index}");
-    let raw_data = if let Ok(Some(cached_page)) = state.page_cache.get(&page_key) {
-        cached_page
-    } else {
-        let file = match open_source_file(Some(app), source_uri) {
-            Ok(f) => f,
-            Err(e) => {
-                return error_response(
-                    StatusCode::NOT_FOUND,
-                    &format!("Arquivo original inacessível para {book_id}: {e}"),
-                )
-            }
-        };
-        match extract_comic_page_from_file(file, format, page_index) {
-            Ok((_mime, data)) => {
-                let _ = state.page_cache.put(&page_key, &data);
-                data
-            }
+    let raw_data = if format == "imgdir" || format == "image" {
+        match read_image_book_page_bytes(app, state, book_id, page_index) {
+            Ok((_mime, data)) => data,
             Err(e) => {
                 return error_response(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     &format!("Falha ao gerar miniatura {page_index} de {book_id}: {e}"),
                 )
+            }
+        }
+    } else {
+        let page_key = format!("comic:{content_hash}:page:{page_index}");
+        if let Ok(Some(cached_page)) = state.page_cache.get(&page_key) {
+            cached_page
+        } else {
+            let file = match open_source_file(Some(app), source_uri) {
+                Ok(f) => f,
+                Err(e) => {
+                    return error_response(
+                        StatusCode::NOT_FOUND,
+                        &format!("Arquivo original inacessível para {book_id}: {e}"),
+                    )
+                }
+            };
+            match extract_comic_page_from_file(file, format, page_index) {
+                Ok((_mime, data)) => {
+                    let _ = state.page_cache.put(&page_key, &data);
+                    data
+                }
+                Err(e) => {
+                    return error_response(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &format!("Falha ao gerar miniatura {page_index} de {book_id}: {e}"),
+                    )
+                }
             }
         }
     };
@@ -512,6 +564,11 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
         "image/webp"
     } else if bytes.starts_with(b"GIF8") {
         "image/gif"
+    } else if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        "image/avif"
     } else {
         "application/octet-stream"
     }

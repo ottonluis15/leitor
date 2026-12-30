@@ -8,6 +8,8 @@ import {
   FlipHorizontal2,
   Keyboard,
   List,
+  Maximize2,
+  Minimize2,
   PenTool,
   Search,
   SlidersHorizontal,
@@ -23,6 +25,7 @@ interface ReaderTopBarProps {
   isBookmarked: boolean;
   drawMode: boolean;
   peekActive?: boolean;
+  isFullscreen?: boolean;
   showShortcutsButton?: boolean;
   onBack: () => void;
   onToggleLeftPanel: () => void;
@@ -30,6 +33,7 @@ interface ReaderTopBarProps {
   onToggleBookmark: () => void;
   onToggleDrawMode: () => void;
   onTogglePeek?: () => void;
+  onToggleFullscreen?: () => void;
   onOpenShortcuts?: () => void;
   onToggleAppearance: () => void;
 }
@@ -44,6 +48,7 @@ export function ReaderTopBar({
   isBookmarked,
   drawMode,
   peekActive = false,
+  isFullscreen = false,
   showShortcutsButton = false,
   onBack,
   onToggleLeftPanel,
@@ -51,6 +56,7 @@ export function ReaderTopBar({
   onToggleBookmark,
   onToggleDrawMode,
   onTogglePeek,
+  onToggleFullscreen,
   onOpenShortcuts,
   onToggleAppearance,
 }: ReaderTopBarProps) {
@@ -147,6 +153,29 @@ export function ReaderTopBar({
             <PenTool className="h-5 w-5" aria-hidden="true" />
           </button>
         </ActionTooltip>
+        {onToggleFullscreen && (
+          <ActionTooltip
+            label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+            shortcut={isFullscreen ? 'Esc' : 'F11'}
+          >
+            <button
+              type="button"
+              tabIndex={visible ? 0 : -1}
+              onClick={onToggleFullscreen}
+              aria-label={isFullscreen ? 'Sair da tela cheia' : 'Entrar em tela cheia'}
+              aria-pressed={isFullscreen}
+              className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+                isFullscreen ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+              }`}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-5 w-5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-5 w-5" aria-hidden="true" />
+              )}
+            </button>
+          </ActionTooltip>
+        )}
         {showShortcutsButton && onOpenShortcuts && (
           <ActionTooltip label="Atalhos" shortcut="?">
             <button

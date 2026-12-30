@@ -7,7 +7,21 @@ export type BookFormat =
   | 'txt'
   | 'cbz'
   | 'cbr'
-  | 'cb7';
+  | 'cb7'
+  | 'imgdir'
+  | 'image';
+
+export type ImageSubfolderMode = 'chapters' | 'separate_books';
+
+export interface FolderImageInspection {
+  folderUri: string;
+  displayName: string;
+  hasImages: boolean;
+  hasImageSubfolders: boolean;
+  imageSubfolderNames: string[];
+  totalImages: number;
+  totalRegularBooks: number;
+}
 
 export type MediaType = 'book' | 'comic' | 'manga';
 export type LayoutType = 'reflowable' | 'fixed' | 'comic';
@@ -391,11 +405,18 @@ export interface ComicInfo {
   isManga: boolean;
 }
 
+export interface ComicChapter {
+  title: string;
+  startPage: number;
+  pageCount: number;
+}
+
 export interface ComicMetadata {
   format: string;
   pageCount: number;
   pageNames: string[];
   info: ComicInfo | null;
+  chapters?: ComicChapter[];
 }
 
 export interface RegisteredBookResult {
@@ -516,4 +537,40 @@ export interface DictionaryProgressEvent {
   stage: 'downloading' | 'indexing' | 'done' | 'error';
   percent: number;
   message: string;
+}
+
+export interface ReadingTableRecord {
+  id: string;
+  name: string;
+  fieldsJson: string;
+  sortOrder: number;
+  rowCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReadingTableRowRecord {
+  id: string;
+  tableId: string;
+  bookId: string | null;
+  rowOrder: number;
+  valuesJson: string;
+  editedFieldsJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ImportHistoryCandidate {
+  bookId: string;
+  title: string;
+  mediaType: MediaType;
+  readStatus: ReadStatus;
+  progressPct: number;
+  alreadyInTable: boolean;
+}
+
+export interface ImportHistoryResult {
+  addedCount: number;
+  skippedDuplicates: number;
+  preservedEdited: number;
 }

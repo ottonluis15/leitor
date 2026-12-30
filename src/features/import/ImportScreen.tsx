@@ -15,6 +15,8 @@ import { useAppStore } from '@/state/useAppStore';
 import { FilterChip } from '@/components/common/FilterChip';
 import { EmptyState } from '@/components/common/EmptyState';
 import type {
+  FolderImageInspection,
+  ImageSubfolderMode,
   ImportItemRecord,
   ImportProgressEvent,
   ImportRunRecord,
@@ -34,6 +36,7 @@ export function ImportScreen() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runItems, setRunItems] = useState<ImportItemRecord[]>([]);
   const [outcomeTab, setOutcomeTab] = useState<OutcomeTab>('added');
+  const [pendingInspection, setPendingInspection] = useState<FolderImageInspection | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadRuns = useCallback(async () => {
@@ -138,7 +141,23 @@ export function ImportScreen() {
       filters: [
         {
           name: 'Formatos suportados',
-          extensions: ['epub', 'pdf', 'mobi', 'azw3', 'fb2', 'txt', 'cbz', 'cbr', 'cb7'],
+          extensions: [
+            'epub',
+            'pdf',
+            'mobi',
+            'azw3',
+            'fb2',
+            'txt',
+            'cbz',
+            'cbr',
+            'cb7',
+            'png',
+            'jpg',
+            'jpeg',
+            'webp',
+            'gif',
+            'avif',
+          ],
         },
       ],
     });
@@ -157,19 +176,42 @@ export function ImportScreen() {
     }
   };
 
+  const runInspectedFolderImport = async (
+    inspection: FolderImageInspection,
+    mode: ImageSubfolderMode,
+  ) => {
+    setPendingInspection(null);
+    setImporting(true);
+    setProgress(null);
+    try {
+      const summary = await tauriApi.importFolder(
+        inspection.folderUri,
+        includeSubdirs,
+        mode,
+        inspection.displayName,
+      );
+      await finishWithSummary(summary);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const handleImportFolder = async () => {
     if (!isTauri) return;
     setError(null);
     if (isAndroid) {
-      setImporting(true);
-      setProgress(null);
       try {
-        const summary = await tauriApi.pickAndImportFolder(includeSubdirs);
-        if (summary) await finishWithSummary(summary);
+        const inspection = await tauriApi.pickFolderForImport(includeSubdirs);
+        if (!inspection) return;
+        if (inspection.hasImageSubfolders && includeSubdirs) {
+          setPendingInspection(inspection);
+        } else {
+          await runInspectedFolderImport(inspection, 'separate_books');
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setImporting(false);
       }
       return;
     }
@@ -181,15 +223,15 @@ export function ImportScreen() {
     });
     if (typeof selected !== 'string') return;
 
-    setImporting(true);
-    setProgress(null);
     try {
-      const summary = await tauriApi.importFolder(selected, includeSubdirs);
-      await finishWithSummary(summary);
+      const inspection = await tauriApi.inspectFolderImageStructure(selected, includeSubdirs);
+      if (inspection.hasImageSubfolders && includeSubdirs) {
+        setPendingInspection(inspection);
+      } else {
+        await runInspectedFolderImport(inspection, 'separate_books');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setImporting(false);
     }
   };
 
@@ -245,7 +287,8 @@ export function ImportScreen() {
         </label>
 
         <p className="mt-3 text-xs text-text-muted">
-          Formatos aceitos: EPUB, PDF, MOBI, AZW3, FB2, TXT, CBZ, CBR e CB7 (sem suporte a DRM).
+          Formatos aceitos: EPUB, PDF, MOBI, AZW3, FB2, TXT, CBZ, CBR, CB7 e pastas/arquivos de
+          imagens (PNG, JPG, JPEG, WEBP, GIF, AVIF). Sem suporte a DRM.
         </p>
         {isAndroid && (
           <p className="mt-1.5 text-xs text-text-muted">
@@ -377,6 +420,66 @@ export function ImportScreen() {
           title="Abra no app desktop Tauri"
           description="A importação de arquivos e pastas usa o pipeline Rust e o SQLite local."
         />
+      )}
+
+      {pendingInspection && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="subfolder-mode-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={() => setPendingInspection(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-bg-elevated p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="subfolder-mode-title" className="text-base font-semibold text-text">
+              Como importar as subpastas de imagens?
+            </h2>
+            <p className="mt-2 text-sm text-text-muted">
+              A pasta <strong className="text-text">{pendingInspection.displayName}</strong> contém{' '}
+              <span className="tabular-nums">{pendingInspection.totalImages}</span> imagem(ns) em{' '}
+              <span className="tabular-nums">{pendingInspection.imageSubfolderNames.length}</span>{' '}
+              subpasta(s).
+            </p>
+            <div className="mt-4 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => void runInspectedFolderImport(pendingInspection, 'chapters')}
+                className="touch-target flex w-full flex-col items-start rounded-[var(--radius-md)] border border-border bg-bg px-4 py-3 text-left transition-colors duration-150 hover:border-accent hover:bg-bg-subtle"
+              >
+                <span className="text-sm font-medium text-text">
+                  Subpastas como capítulos de uma única obra
+                </span>
+                <span className="mt-0.5 text-xs text-text-muted">
+                  Cria 1 HQ com todas as imagens em ordem natural e cada subpasta no sumário.
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void runInspectedFolderImport(pendingInspection, 'separate_books')}
+                className="touch-target flex w-full flex-col items-start rounded-[var(--radius-md)] border border-border bg-bg px-4 py-3 text-left transition-colors duration-150 hover:border-accent hover:bg-bg-subtle"
+              >
+                <span className="text-sm font-medium text-text">
+                  Subpastas como obras separadas
+                </span>
+                <span className="mt-0.5 text-xs text-text-muted">
+                  Cada subpasta de imagens aparece como um item independente na biblioteca.
+                </span>
+              </button>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPendingInspection(null)}
+                className="touch-target rounded-[var(--radius-sm)] px-4 py-2 text-sm text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

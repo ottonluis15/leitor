@@ -23,6 +23,8 @@ pub struct FolderEntry {
     pub size: u64,
     pub modified_at: Option<i64>,
     pub supported: bool,
+    #[serde(default)]
+    pub relative_dir: String,
 }
 
 #[derive(Debug, Error)]
@@ -41,8 +43,18 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "epub", "pdf", "mobi", "azw3", "fb2", "txt", "cbz", "cbr", "cb7",
 ];
 
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "avif"];
+
 pub fn is_supported_extension(ext: &str) -> bool {
     SUPPORTED_EXTENSIONS.contains(&ext.to_lowercase().as_str())
+}
+
+pub fn is_image_extension(ext: &str) -> bool {
+    IMAGE_EXTENSIONS.contains(&ext.to_lowercase().as_str())
+}
+
+pub fn is_supported_or_image_extension(ext: &str) -> bool {
+    is_supported_extension(ext) || is_image_extension(ext)
 }
 
 pub fn is_android_saf_uri(uri: &str) -> bool {

@@ -13,6 +13,7 @@ import path from 'node:path';
 export function buildMainActivityKotlin(packageName) {
   return `package ${packageName}
 
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.ActionMode
@@ -57,6 +58,12 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = window.attributes
+      lp.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      window.attributes = lp
+    }
     onBackPressedDispatcher.addCallback(this, backCallback)
     val decor = window.decorView
     ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
@@ -97,8 +104,23 @@ class MainActivity : TauriActivity() {
 
   override fun onDestroy() {
     restoreBrightnessInternal()
+    setImmersiveModeInternal(false)
     webViewRef = null
     super.onDestroy()
+  }
+
+  private fun setImmersiveModeInternal(enabled: Boolean) {
+    runOnUiThread {
+      val controller = WindowInsetsControllerCompat(window, window.decorView)
+      controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      if (enabled) {
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+      } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+      }
+      dispatchSafeAreaToWebView()
+    }
   }
 
   private fun dispatchSafeAreaToWebView() {
@@ -161,16 +183,7 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun setImmersiveMode(enabled: Boolean) {
-      runOnUiThread {
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.systemBarsBehavior =
-          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (enabled) {
-          controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-          controller.show(WindowInsetsCompat.Type.systemBars())
-        }
-      }
+      setImmersiveModeInternal(enabled)
     }
 
     @JavascriptInterface

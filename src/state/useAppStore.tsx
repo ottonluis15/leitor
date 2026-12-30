@@ -19,6 +19,7 @@ export type AppRoute =
   | 'library'
   | 'favorites'
   | 'collections'
+  | 'tables'
   | 'details'
   | 'reader'
   | 'annotations'

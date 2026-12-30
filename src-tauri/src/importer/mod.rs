@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -6,14 +6,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
+use crate::db::image_books::BookImagePage;
 use crate::db::{NewBookInput, WatchedFolderRecord};
+use crate::formats::comic::natural_cmp;
 use crate::formats::metadata::{extract_book_metadata_from_file, MetadataError};
 use crate::fs_platform::desktop::DesktopStorage;
-use crate::fs_platform::{is_android_saf_uri, is_supported_extension, open_source_file, PlatformStorage};
+use crate::fs_platform::{
+    is_android_saf_uri, is_image_extension, is_supported_extension, open_source_file, FolderEntry,
+    PlatformStorage,
+};
 use crate::AppState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSubfolderMode {
+    Chapters,
+    #[default]
+    SeparateBooks,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderImageInspection {
+    pub folder_uri: String,
+    pub display_name: String,
+    pub has_images: bool,
+    pub has_image_subfolders: bool,
+    pub image_subfolder_names: Vec<String>,
+    pub total_images: usize,
+    pub total_regular_books: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct ImportCandidate {
@@ -440,6 +465,245 @@ where
     })
 }
 
+fn list_folder_entries_platform(
+    app: Option<&AppHandle>,
+    folder_uri: &str,
+    include_subdirs: bool,
+) -> Result<Vec<FolderEntry>, String> {
+    #[cfg(target_os = "android")]
+    {
+        if is_android_saf_uri(folder_uri) {
+            let handle = app
+                .ok_or_else(|| "Contexto Android indisponível para ler pasta SAF.".to_string())?;
+            let storage = crate::fs_platform::android_saf::AndroidSafStorage::new(handle.clone());
+            return storage
+                .list_folder_recursive(folder_uri, None, include_subdirs)
+                .map_err(|e| e.to_string());
+        }
+    }
+    let _ = (app, is_android_saf_uri(folder_uri));
+    let storage = DesktopStorage::new();
+    storage
+        .list_folder_recursive(folder_uri, None, include_subdirs)
+        .map_err(|e| e.to_string())
+}
+
+fn folder_display_name(folder_uri: &str, override_name: Option<String>) -> String {
+    override_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            Path::new(folder_uri)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| folder_uri.to_string())
+        })
+}
+
+/// Inspeciona rapidamente uma pasta antes da importação para saber se há subpastas de imagens.
+pub fn inspect_folder_image_structure(
+    app: Option<&AppHandle>,
+    folder_uri: &str,
+    display_name_override: Option<String>,
+    include_subdirs: bool,
+) -> Result<FolderImageInspection, String> {
+    let entries = list_folder_entries_platform(app, folder_uri, include_subdirs)?;
+    let mut subfolder_set: Vec<String> = Vec::new();
+    let mut total_images = 0usize;
+    let mut total_regular_books = 0usize;
+
+    for e in entries {
+        if is_image_extension(&e.extension) {
+            total_images += 1;
+            if !e.relative_dir.is_empty() && !subfolder_set.contains(&e.relative_dir) {
+                subfolder_set.push(e.relative_dir);
+            }
+        } else if is_supported_extension(&e.extension) {
+            total_regular_books += 1;
+        }
+    }
+
+    subfolder_set.sort_by(|a, b| natural_cmp(a, b));
+    Ok(FolderImageInspection {
+        folder_uri: folder_uri.to_string(),
+        display_name: folder_display_name(folder_uri, display_name_override),
+        has_images: total_images > 0,
+        has_image_subfolders: !subfolder_set.is_empty(),
+        image_subfolder_names: subfolder_set,
+        total_images,
+        total_regular_books,
+    })
+}
+
+struct ImageGroupEntry {
+    uri: String,
+    file_name: String,
+    size: u64,
+    modified_at: Option<i64>,
+    chapter_name: Option<String>,
+}
+
+fn import_image_group(
+    app: Option<&AppHandle>,
+    state: &Arc<AppState>,
+    title: &str,
+    source_uri: &str,
+    format: &str,
+    images: &[ImageGroupEntry],
+    folder_id: Option<&str>,
+) -> SingleOutcome {
+    if images.is_empty() {
+        return SingleOutcome::Error("Nenhuma imagem encontrada nesta pasta.".to_string());
+    }
+
+    let mut total_size = 0u64;
+    let mut latest_mtime: Option<i64> = None;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(format.as_bytes());
+    hasher.update(&(images.len() as u64).to_le_bytes());
+
+    let use_all_hashes = images.len() <= 200;
+    for (idx, img) in images.iter().enumerate() {
+        total_size = total_size.saturating_add(img.size);
+        if let Some(m) = img.modified_at {
+            latest_mtime = Some(latest_mtime.map_or(m, |cur| cur.max(m)));
+        }
+        hasher.update(img.chapter_name.as_deref().unwrap_or("").as_bytes());
+        hasher.update(b"/");
+        hasher.update(img.file_name.as_bytes());
+        hasher.update(&img.size.to_le_bytes());
+
+        let should_hash_content =
+            use_all_hashes || idx == 0 || idx == images.len() / 2 || idx + 1 == images.len();
+        if should_hash_content {
+            if let Ok(mut f) = open_source_file(app, &img.uri) {
+                if let Ok((h, sz)) = fast_file_hash_from_file(&mut f) {
+                    hasher.update(h.as_bytes());
+                    hasher.update(&sz.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    let content_hash = hasher.finalize().to_hex().to_string();
+
+    if let Ok(Some(existing_id)) = state.db.find_existing_by_source_uri(source_uri) {
+        let pages: Vec<BookImagePage> = images
+            .iter()
+            .enumerate()
+            .map(|(i, img)| BookImagePage {
+                page_index: i,
+                page_name: img.file_name.clone(),
+                source_uri: img.uri.clone(),
+                chapter_name: img.chapter_name.clone(),
+                file_size: img.size,
+            })
+            .collect();
+        let _ = state.db.replace_book_image_pages(&existing_id, &pages);
+        return SingleOutcome::Duplicate(existing_id);
+    }
+
+    if let Ok(Some((existing_id, _existing_uri, existing_status))) =
+        state.db.find_book_by_content_hash_with_status(&content_hash)
+    {
+        if existing_status == "missing" {
+            let pages: Vec<BookImagePage> = images
+                .iter()
+                .enumerate()
+                .map(|(i, img)| BookImagePage {
+                    page_index: i,
+                    page_name: img.file_name.clone(),
+                    source_uri: img.uri.clone(),
+                    chapter_name: img.chapter_name.clone(),
+                    file_size: img.size,
+                })
+                .collect();
+            if state
+                .db
+                .relink_book_by_hash(
+                    &existing_id,
+                    source_uri,
+                    title,
+                    total_size,
+                    latest_mtime,
+                    folder_id,
+                    false,
+                )
+                .unwrap_or(false)
+            {
+                let _ = state.db.replace_book_image_pages(&existing_id, &pages);
+                return SingleOutcome::Relinked(existing_id);
+            }
+        }
+        return SingleOutcome::Duplicate(existing_id);
+    }
+
+    // Capa = primeira imagem em ordem natural (AVIF sem decoder Rust fica para backfill via canvas).
+    let (cover_hash, cover_ratio) = match open_source_file(app, &images[0].uri) {
+        Ok(first_file) => {
+            let mut buf = Vec::new();
+            let limit = 25 * 1024 * 1024u64;
+            if first_file.take(limit).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                match state.cover_cache.store(&buf) {
+                    Ok((h, r)) => (Some(h), Some(r)),
+                    Err(_) => (None, None),
+                }
+            } else {
+                (None, None)
+            }
+        }
+        Err(_) => (None, None),
+    };
+
+    let input = NewBookInput {
+        title: title.to_string(),
+        author: None,
+        series: None,
+        series_index: None,
+        publisher: None,
+        language: None,
+        description: None,
+        isbn: None,
+        published_year: None,
+        format: format.to_string(),
+        media_type: "comic".to_string(),
+        layout_type: "comic".to_string(),
+        source_uri: source_uri.to_string(),
+        source_bookmark: None,
+        is_internal_copy: false,
+        folder_id: folder_id.map(|s| s.to_string()),
+        file_name: images[0].file_name.clone(),
+        file_size: total_size,
+        file_mtime: latest_mtime,
+        content_hash,
+        cover_hash,
+        cover_ratio,
+        page_count: Some(images.len() as i32),
+    };
+
+    match state.db.register_or_get_book(&input) {
+        Ok((record, true)) => SingleOutcome::Duplicate(record.id),
+        Ok((record, false)) => {
+            let pages: Vec<BookImagePage> = images
+                .iter()
+                .enumerate()
+                .map(|(i, img)| BookImagePage {
+                    page_index: i,
+                    page_name: img.file_name.clone(),
+                    source_uri: img.uri.clone(),
+                    chapter_name: img.chapter_name.clone(),
+                    file_size: img.size,
+                })
+                .collect();
+            if let Err(e) = state.db.replace_book_image_pages(&record.id, &pages) {
+                return SingleOutcome::Error(e.to_string());
+            }
+            SingleOutcome::Added(record.id)
+        }
+        Err(e) => SingleOutcome::Error(e.to_string()),
+    }
+}
+
 pub fn run_import_files<F>(
     app: Option<&AppHandle>,
     state: &Arc<AppState>,
@@ -449,13 +713,157 @@ pub fn run_import_files<F>(
 where
     F: FnMut(ImportProgressEvent),
 {
-    let candidates: Vec<ImportCandidate> = paths.into_iter().map(ImportCandidate::from_path).collect();
-    let source_label = if candidates.len() == 1 {
-        candidates[0].file_name.clone()
+    let mut regular_paths: Vec<ImportCandidate> = Vec::new();
+    let mut image_candidates: Vec<ImportCandidate> = Vec::new();
+    for p in paths {
+        let c = ImportCandidate::from_path(p);
+        if is_image_extension(&c.extension) {
+            image_candidates.push(c);
+        } else {
+            regular_paths.push(c);
+        }
+    }
+
+    let source_label = if image_candidates.is_empty() {
+        if regular_paths.len() == 1 {
+            regular_paths[0].file_name.clone()
+        } else {
+            format!("{} arquivos selecionados", regular_paths.len())
+        }
+    } else if regular_paths.is_empty() {
+        if image_candidates.len() == 1 {
+            image_candidates[0].file_name.clone()
+        } else {
+            format!("{} imagens selecionadas", image_candidates.len())
+        }
     } else {
-        format!("{} arquivos selecionados", candidates.len())
+        format!("{} arquivos selecionados", regular_paths.len() + image_candidates.len())
     };
-    run_import_candidates(app, state, source_label, candidates, None, on_progress)
+
+    state.import_cancel.store(false, Ordering::Relaxed);
+    let run_id = state
+        .db
+        .create_import_run(&source_label)
+        .map_err(|e| e.to_string())?;
+
+    let (mut added, mut relinked, mut skipped, mut errors, cancelled) = process_candidates(
+        app,
+        state,
+        &run_id,
+        &regular_paths,
+        None,
+        &state.import_cancel,
+        on_progress,
+    );
+
+    if !cancelled && !image_candidates.is_empty() {
+        image_candidates.sort_by(|a, b| natural_cmp(&a.file_name, &b.file_name));
+        let group: Vec<ImageGroupEntry> = image_candidates
+            .iter()
+            .map(|c| {
+                let sz = std::fs::metadata(&c.uri).map(|m| m.len()).unwrap_or(0);
+                ImageGroupEntry {
+                    uri: c.uri.clone(),
+                    file_name: c.file_name.clone(),
+                    size: sz,
+                    modified_at: c.file_mtime,
+                    chapter_name: None,
+                }
+            })
+            .collect();
+        let format = if image_candidates.len() == 1 { "image" } else { "imgdir" };
+        let title = if image_candidates.len() == 1 {
+            Path::new(&image_candidates[0].file_name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| image_candidates[0].file_name.clone())
+        } else {
+            Path::new(&image_candidates[0].uri)
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Galeria de imagens".to_string())
+        };
+        let source_uri = if image_candidates.len() == 1 {
+            image_candidates[0].uri.clone()
+        } else {
+            let mut h = blake3::Hasher::new();
+            for c in &image_candidates {
+                h.update(c.uri.as_bytes());
+                h.update(b"\n");
+            }
+            format!("imgdir://selection::{}", h.finalize().to_hex())
+        };
+
+        match import_image_group(app, state, &title, &source_uri, format, &group, None) {
+            SingleOutcome::Added(book_id) => {
+                added += 1;
+                let _ = state.db.record_import_item(
+                    &run_id,
+                    &title,
+                    &source_uri,
+                    "added",
+                    None,
+                    Some(&format!("HQ de {} imagem(ns) adicionada em ordem natural.", group.len())),
+                    Some(&book_id),
+                );
+            }
+            SingleOutcome::Relinked(book_id) => {
+                relinked += 1;
+                let _ = state.db.record_import_item(
+                    &run_id,
+                    &title,
+                    &source_uri,
+                    "added",
+                    Some("relinked_by_hash"),
+                    Some("Obra de imagens religada automaticamente pelo hash."),
+                    Some(&book_id),
+                );
+            }
+            SingleOutcome::Duplicate(existing_id) => {
+                skipped += 1;
+                let _ = state.db.record_import_item(
+                    &run_id,
+                    &title,
+                    &source_uri,
+                    "duplicate",
+                    Some("duplicate_content_hash"),
+                    Some("Estas imagens já estão na sua biblioteca."),
+                    Some(&existing_id),
+                );
+            }
+            SingleOutcome::Error(msg) | SingleOutcome::Drm(msg) => {
+                errors += 1;
+                let _ = state.db.record_import_item(
+                    &run_id,
+                    &title,
+                    &source_uri,
+                    "error",
+                    Some("read_error"),
+                    Some(&msg),
+                    None,
+                );
+            }
+        }
+    }
+
+    state
+        .db
+        .finish_import_run(&run_id, added + relinked, skipped, errors)
+        .map_err(|e| e.to_string())?;
+
+    Ok(ImportSummary {
+        run_id,
+        source_label,
+        added,
+        relinked,
+        skipped,
+        errors,
+        missing_marked: 0,
+        cancelled,
+        folder: None,
+    })
 }
 
 pub fn run_import_folder<F>(
@@ -464,46 +872,16 @@ pub fn run_import_folder<F>(
     folder_uri: &str,
     display_name_override: Option<String>,
     include_subdirs: bool,
-    on_progress: F,
+    image_subfolder_mode: ImageSubfolderMode,
+    mut on_progress: F,
 ) -> Result<ImportSummary, String>
 where
     F: FnMut(ImportProgressEvent),
 {
     state.import_cancel.store(false, Ordering::Relaxed);
 
-    #[cfg(target_os = "android")]
-    let entries = if is_android_saf_uri(folder_uri) {
-        let handle = app
-            .ok_or_else(|| "Contexto Android indisponível para ler pasta SAF.".to_string())?;
-        let storage = crate::fs_platform::android_saf::AndroidSafStorage::new(handle.clone());
-        storage
-            .list_folder_recursive(folder_uri, None, include_subdirs)
-            .map_err(|e| e.to_string())?
-    } else {
-        let storage = DesktopStorage::new();
-        storage
-            .list_folder_recursive(folder_uri, None, include_subdirs)
-            .map_err(|e| e.to_string())?
-    };
-
-    #[cfg(not(target_os = "android"))]
-    let entries = {
-        let _ = is_android_saf_uri(folder_uri);
-        let storage = DesktopStorage::new();
-        storage
-            .list_folder_recursive(folder_uri, None, include_subdirs)
-            .map_err(|e| e.to_string())?
-    };
-
-    let display_name = display_name_override
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            Path::new(folder_uri)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| folder_uri.to_string())
-        });
+    let entries = list_folder_entries_platform(app, folder_uri, include_subdirs)?;
+    let display_name = folder_display_name(folder_uri, display_name_override);
 
     let folder = state
         .db
@@ -515,26 +893,172 @@ where
         .create_import_run(&display_name)
         .map_err(|e| e.to_string())?;
 
-    let present_uris: HashSet<String> = entries.iter().map(|e| e.uri.clone()).collect();
-    let candidates: Vec<ImportCandidate> = entries
-        .into_iter()
-        .map(|e| ImportCandidate {
-            uri: e.uri,
-            file_name: e.file_name,
-            extension: e.extension,
-            file_mtime: e.modified_at,
-        })
-        .collect();
+    let mut present_uris: HashSet<String> = HashSet::new();
+    let mut regular_candidates: Vec<ImportCandidate> = Vec::new();
+    let mut image_entries: Vec<FolderEntry> = Vec::new();
 
-    let (added, relinked, skipped, errors, cancelled) = process_candidates(
+    for e in entries {
+        if is_image_extension(&e.extension) {
+            image_entries.push(e);
+        } else {
+            present_uris.insert(e.uri.clone());
+            regular_candidates.push(ImportCandidate {
+                uri: e.uri,
+                file_name: e.file_name,
+                extension: e.extension,
+                file_mtime: e.modified_at,
+            });
+        }
+    }
+
+    let (mut added, mut relinked, mut skipped, mut errors, cancelled) = process_candidates(
         app,
         state,
         &run_id,
-        &candidates,
+        &regular_candidates,
         Some(&folder.id),
         &state.import_cancel,
-        on_progress,
+        &mut on_progress,
     );
+
+    // Importa imagens agrupadas como HQs (pastas planas = 1 obra; subpastas = capítulos ou obras separadas).
+    if !cancelled && !image_entries.is_empty() {
+        let mut by_dir: BTreeMap<String, Vec<FolderEntry>> = BTreeMap::new();
+        for img in image_entries {
+            by_dir.entry(img.relative_dir.clone()).or_default().push(img);
+        }
+        let mut dir_keys: Vec<String> = by_dir.keys().cloned().collect();
+        dir_keys.sort_by(|a, b| natural_cmp(a, b));
+
+        let image_groups: Vec<(String, String, Vec<ImageGroupEntry>)> = match image_subfolder_mode {
+            ImageSubfolderMode::Chapters => {
+                let mut all_pages: Vec<ImageGroupEntry> = Vec::new();
+                for dir in &dir_keys {
+                    if let Some(mut list) = by_dir.remove(dir) {
+                        list.sort_by(|a, b| natural_cmp(&a.file_name, &b.file_name));
+                        let chapter_name = if dir.is_empty() { None } else { Some(dir.clone()) };
+                        for item in list {
+                            all_pages.push(ImageGroupEntry {
+                                uri: item.uri,
+                                file_name: item.file_name,
+                                size: item.size,
+                                modified_at: item.modified_at,
+                                chapter_name: chapter_name.clone(),
+                            });
+                        }
+                    }
+                }
+                vec![(
+                    display_name.clone(),
+                    format!("imgdir://{folder_uri}::chapters"),
+                    all_pages,
+                )]
+            }
+            ImageSubfolderMode::SeparateBooks => dir_keys
+                .into_iter()
+                .filter_map(|dir| {
+                    let mut list = by_dir.remove(&dir)?;
+                    list.sort_by(|a, b| natural_cmp(&a.file_name, &b.file_name));
+                    let title = if dir.is_empty() {
+                        display_name.clone()
+                    } else {
+                        dir.rsplit('/').next().unwrap_or(&dir).to_string()
+                    };
+                    let uri = format!("imgdir://{folder_uri}::{dir}");
+                    let pages = list
+                        .into_iter()
+                        .map(|item| ImageGroupEntry {
+                            uri: item.uri,
+                            file_name: item.file_name,
+                            size: item.size,
+                            modified_at: item.modified_at,
+                            chapter_name: None,
+                        })
+                        .collect();
+                    Some((title, uri, pages))
+                })
+                .collect(),
+        };
+
+        let group_count = image_groups.len();
+        for (idx, (title, source_uri, pages)) in image_groups.into_iter().enumerate() {
+            if state.import_cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            present_uris.insert(source_uri.clone());
+            let page_len = pages.len();
+            match import_image_group(
+                app,
+                state,
+                &title,
+                &source_uri,
+                "imgdir",
+                &pages,
+                Some(&folder.id),
+            ) {
+                SingleOutcome::Added(book_id) => {
+                    added += 1;
+                    let _ = state.db.record_import_item(
+                        &run_id,
+                        &title,
+                        &source_uri,
+                        "added",
+                        None,
+                        Some(&format!("HQ de {page_len} imagem(ns) adicionada em ordem natural.")),
+                        Some(&book_id),
+                    );
+                }
+                SingleOutcome::Relinked(book_id) => {
+                    relinked += 1;
+                    let _ = state.db.record_import_item(
+                        &run_id,
+                        &title,
+                        &source_uri,
+                        "added",
+                        Some("relinked_by_hash"),
+                        Some("Obra de imagens religada automaticamente pelo hash."),
+                        Some(&book_id),
+                    );
+                }
+                SingleOutcome::Duplicate(existing_id) => {
+                    skipped += 1;
+                    let _ = state.db.record_import_item(
+                        &run_id,
+                        &title,
+                        &source_uri,
+                        "duplicate",
+                        Some("duplicate_content_hash"),
+                        Some("Esta pasta de imagens já está na biblioteca."),
+                        Some(&existing_id),
+                    );
+                }
+                SingleOutcome::Error(msg) | SingleOutcome::Drm(msg) => {
+                    errors += 1;
+                    let _ = state.db.record_import_item(
+                        &run_id,
+                        &title,
+                        &source_uri,
+                        "error",
+                        Some("read_error"),
+                        Some(&msg),
+                        None,
+                    );
+                }
+            }
+
+            on_progress(ImportProgressEvent {
+                run_id: run_id.clone(),
+                current: regular_candidates.len() + idx + 1,
+                total: regular_candidates.len() + group_count,
+                current_file: title,
+                added: added + relinked,
+                skipped,
+                errors,
+                done: idx + 1 == group_count,
+                cancelled: false,
+            });
+        }
+    }
 
     let missing_marked = if !cancelled {
         state
@@ -721,6 +1245,7 @@ mod tests {
             lib_dir.to_str().unwrap(),
             None,
             true,
+            ImageSubfolderMode::SeparateBooks,
             |_| {
                 events += 1;
             },
@@ -742,7 +1267,15 @@ mod tests {
         assert_eq!(before_hash, after_hash);
 
         // Reimportar a mesma pasta não duplica
-        let summary2 = run_import_folder(None, &state, lib_dir.to_str().unwrap(), None, true, |_| {})
+        let summary2 = run_import_folder(
+            None,
+            &state,
+            lib_dir.to_str().unwrap(),
+            None,
+            true,
+            ImageSubfolderMode::SeparateBooks,
+            |_| {},
+        )
             .expect("reimport");
         assert_eq!(summary2.added, 0);
         assert_eq!(
@@ -897,6 +1430,7 @@ mod tests {
             moved_dir.to_str().unwrap(),
             None,
             true,
+            ImageSubfolderMode::SeparateBooks,
             |_| {},
         )
         .expect("import folder");
@@ -914,5 +1448,82 @@ mod tests {
         assert_eq!(details.book.file_name, "obra_renomeada.txt");
         assert!((details.book.progress_pct - 55.0).abs() < 0.01);
         assert_eq!(details.annotations_count, 1);
+    }
+
+    #[test]
+    fn imports_image_folder_as_chapters_and_separate_books() {
+        use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
+        use std::io::Cursor;
+
+        let make_png = |r: u8| -> Vec<u8> {
+            let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+                ImageBuffer::from_fn(24, 32, |x, y| Rgba([r, (x * 8) as u8, (y * 6) as u8, 255]));
+            let mut out = Vec::new();
+            DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .unwrap();
+            out
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("MinhaHQ");
+        let ch1 = root.join("Cap 01");
+        let ch2 = root.join("Cap 02");
+        std::fs::create_dir_all(&ch1).unwrap();
+        std::fs::create_dir_all(&ch2).unwrap();
+
+        std::fs::write(ch1.join("page10.png"), make_png(10)).unwrap();
+        std::fs::write(ch1.join("page2.png"), make_png(20)).unwrap();
+        std::fs::write(ch1.join("page1.png"), make_png(30)).unwrap();
+        std::fs::write(ch2.join("1.png"), make_png(40)).unwrap();
+
+        let inspection = inspect_folder_image_structure(None, root.to_str().unwrap(), None, true)
+            .expect("inspect");
+        assert!(inspection.has_images);
+        assert!(inspection.has_image_subfolders);
+        assert_eq!(inspection.total_images, 4);
+        assert_eq!(inspection.image_subfolder_names, vec!["Cap 01", "Cap 02"]);
+
+        // Modo capítulos: 1 única obra em ordem natural (1, 2, 10) com capítulos + capa gerada
+        let state_ch = make_test_state(dir.path().join("s1").as_path());
+        let sum_ch = run_import_folder(
+            None,
+            &state_ch,
+            root.to_str().unwrap(),
+            None,
+            true,
+            ImageSubfolderMode::Chapters,
+            |_| {},
+        )
+        .expect("import chapters");
+        assert_eq!(sum_ch.added, 1);
+        let books_ch = state_ch.db.list_books(&LibraryQuery::default()).unwrap().items;
+        assert_eq!(books_ch.len(), 1);
+        assert_eq!(books_ch[0].format, "imgdir");
+        assert!(books_ch[0].cover_hash.is_some());
+        let pages = state_ch.db.list_book_image_pages(&books_ch[0].id).unwrap();
+        assert_eq!(pages.len(), 4);
+        assert_eq!(
+            pages.iter().map(|p| p.page_name.as_str()).collect::<Vec<_>>(),
+            vec!["page1.png", "page2.png", "page10.png", "1.png"]
+        );
+        assert_eq!(pages[0].chapter_name.as_deref(), Some("Cap 01"));
+        assert_eq!(pages[3].chapter_name.as_deref(), Some("Cap 02"));
+
+        // Modo obras separadas: 1 obra por subpasta
+        let state_sep = make_test_state(dir.path().join("s2").as_path());
+        let sum_sep = run_import_folder(
+            None,
+            &state_sep,
+            root.to_str().unwrap(),
+            None,
+            true,
+            ImageSubfolderMode::SeparateBooks,
+            |_| {},
+        )
+        .expect("import separate");
+        assert_eq!(sum_sep.added, 2);
+        let books_sep = state_sep.db.list_books(&LibraryQuery::default()).unwrap().items;
+        assert_eq!(books_sep.len(), 2);
     }
 }
