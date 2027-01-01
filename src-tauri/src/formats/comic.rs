@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use quick_xml::events::Event;
@@ -185,13 +186,40 @@ pub fn parse_comic_info_xml(xml: &str) -> ComicInfo {
     info
 }
 
+/// Detecta o tipo real de arquivo compactado pelos magic bytes,
+/// evitando falhas quando a extensão está incorreta (ex.: ZIP renomeado para .cbr).
+pub fn detect_archive_kind(file: &mut File) -> Option<&'static str> {
+    let mut header = [0u8; 8];
+    let n = file.read(&mut header).ok()?;
+    let _ = file.seek(SeekFrom::Start(0));
+    let slice = &header[..n];
+
+    if slice.len() >= 4
+        && (slice.starts_with(b"PK\x03\x04")
+            || slice.starts_with(b"PK\x05\x06")
+            || slice.starts_with(b"PK\x07\x08"))
+    {
+        return Some("cbz");
+    }
+    if slice.len() >= 6 && slice.starts_with(b"Rar!\x1A\x07") {
+        return Some("cbr");
+    }
+    if slice.len() >= 6 && slice.starts_with(b"7z\xBC\xAF\x27\x1C") {
+        return Some("cb7");
+    }
+    None
+}
+
 pub fn inspect_comic_archive(path: &Path, format: &str) -> Result<ComicMetadata, ComicError> {
     let file = File::open(path)?;
     inspect_comic_from_file(file, format)
 }
 
-pub fn inspect_comic_from_file(file: File, format: &str) -> Result<ComicMetadata, ComicError> {
-    match format.to_lowercase().as_str() {
+pub fn inspect_comic_from_file(mut file: File, format: &str) -> Result<ComicMetadata, ComicError> {
+    let detected = detect_archive_kind(&mut file);
+    let _ = file.seek(SeekFrom::Start(0));
+    let effective = detected.unwrap_or(format);
+    match effective.to_lowercase().as_str() {
         "cbz" => inspect_cbz_file(file),
         "cb7" => inspect_cb7_file(file),
         "cbr" => inspect_cbr_file(file),
@@ -209,11 +237,14 @@ pub fn extract_comic_page(
 }
 
 pub fn extract_comic_page_from_file(
-    file: File,
+    mut file: File,
     format: &str,
     page_index: usize,
 ) -> Result<(String, Vec<u8>), ComicError> {
-    match format.to_lowercase().as_str() {
+    let detected = detect_archive_kind(&mut file);
+    let _ = file.seek(SeekFrom::Start(0));
+    let effective = detected.unwrap_or(format);
+    match effective.to_lowercase().as_str() {
         "cbz" => extract_cbz_page_file(file, page_index),
         "cb7" => extract_cb7_page_file(file, page_index),
         "cbr" => extract_cbr_page_file(file, page_index),
@@ -547,5 +578,49 @@ mod tests {
         let (mime, data) = extract_comic_page(&cbr_path, "cbr", 1).expect("extract page 1");
         assert_eq!(mime, "image/png");
         assert_eq!(data, b"CBR_PAGE10");
+    }
+
+    #[test]
+    fn detects_archive_format_by_magic_bytes_when_extension_is_wrong() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1) ZIP renomeado para .cbr
+        let fake_cbr = dir.path().join("misnamed_zip.cbr");
+        {
+            let file = File::create(&fake_cbr).expect("create fake cbr");
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            writer.start_file("001.png", opts).unwrap();
+            writer.write_all(b"ZIP_AS_CBR").unwrap();
+            writer.finish().unwrap();
+        }
+        let meta_zip = inspect_comic_archive(&fake_cbr, "cbr").expect("inspect zip as cbr");
+        assert_eq!(meta_zip.format, "cbz");
+        assert_eq!(meta_zip.page_count, 1);
+        let (_, zip_bytes) = extract_comic_page(&fake_cbr, "cbr", 0).expect("extract zip as cbr");
+        assert_eq!(zip_bytes, b"ZIP_AS_CBR");
+
+        // 2) 7z renomeado para .cbr
+        let src_dir = dir.path().join("src_7z");
+        std::fs::create_dir_all(&src_dir).expect("mkdir src_7z");
+        std::fs::write(src_dir.join("001.jpg"), b"SEVENZ_AS_CBR").expect("write 7z");
+        let fake_cb7 = dir.path().join("misnamed_7z.cbr");
+        sevenz_rust2::compress_to_path(&src_dir, &fake_cb7).expect("compress fake cb7");
+        let meta_7z = inspect_comic_archive(&fake_cb7, "cbr").expect("inspect 7z as cbr");
+        assert_eq!(meta_7z.format, "cb7");
+        let (_, bytes_7z) = extract_comic_page(&fake_cb7, "cbr", 0).expect("extract 7z as cbr");
+        assert_eq!(bytes_7z, b"SEVENZ_AS_CBR");
+
+        // 3) RAR5 renomeado para .cbz
+        let fake_cbz = dir.path().join("misnamed_rar.cbz");
+        let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50).solid(false);
+        builder
+            .add_bytes(b"001.png".to_vec(), b"RAR_AS_CBZ".to_vec(), None, None)
+            .expect("add rar");
+        builder.write_to_path(&fake_cbz, None).expect("write rar");
+        let meta_rar = inspect_comic_archive(&fake_cbz, "cbz").expect("inspect rar as cbz");
+        assert_eq!(meta_rar.format, "cbr");
+        let (_, bytes_rar) = extract_comic_page(&fake_cbz, "cbz", 0).expect("extract rar as cbz");
+        assert_eq!(bytes_rar, b"RAR_AS_CBZ");
     }
 }

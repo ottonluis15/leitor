@@ -15,21 +15,28 @@ const flatten = items => items
         : item)
     .flat()
 
+const safeDecodeURI = value => {
+    if (typeof value !== 'string') return value
+    try { return decodeURI(value) } catch { return value }
+}
+
 export class TOCProgress {
     async init({ toc, ids, splitHref, getFragment }) {
         assignIDs(toc)
         const items = flatten(toc)
         const grouped = new Map()
         for (const [i, item] of items.entries()) {
-            const [id, fragment] = await splitHref(item?.href) ?? []
+            const [rawId, fragment] = await splitHref(item?.href) ?? []
+            const id = safeDecodeURI(rawId)
             const value = { fragment, item }
             if (grouped.has(id)) grouped.get(id).items.push(value)
             else grouped.set(id, { prev: items[i - 1], items: [value] })
         }
         const map = new Map()
-        for (const [i, id] of ids.entries()) {
-            if (grouped.has(id)) map.set(id, grouped.get(id))
-            else map.set(id, map.get(ids[i - 1]))
+        for (const [i, rawId] of ids.entries()) {
+            const id = safeDecodeURI(rawId)
+            if (grouped.has(id)) map.set(rawId, grouped.get(id))
+            else map.set(rawId, map.get(ids[i - 1]))
         }
         this.ids = ids
         this.map = map
@@ -57,10 +64,19 @@ export class TOCProgress {
 
 export class SectionProgress {
     constructor(sections, sizePerLoc, sizePerTimeUnit) {
-        this.sizes = sections.map(s => s.linear != 'no' && s.size > 0 ? s.size : 0)
+        let sizes = sections.map(s => s.linear != 'no' && s.size > 0 ? s.size : 0)
+        let total = sizes.reduce((a, b) => a + b, 0)
+        // Fallback uniforme caso nenhum tamanho tenha sido informado (evita NaN no progresso)
+        if (total <= 0 && sections.length > 0) {
+            const linearSizes = sections.map(s => s.linear != 'no' ? 1 : 0)
+            const linearTotal = linearSizes.reduce((a, b) => a + b, 0)
+            sizes = linearTotal > 0 ? linearSizes : sections.map(() => 1)
+            total = sizes.reduce((a, b) => a + b, 0)
+        }
+        this.sizes = sizes
         this.sizePerLoc = sizePerLoc
         this.sizePerTimeUnit = sizePerTimeUnit
-        this.sizeTotal = this.sizes.reduce((a, b) => a + b, 0)
+        this.sizeTotal = total || 1
         this.sectionFractions = this.#getSectionFractions()
     }
     #getSectionFractions() {

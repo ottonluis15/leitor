@@ -1,13 +1,15 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent,
   type RefObject,
 } from 'react';
 import {
+  applyRubberBand,
+  clampCamera,
+  computeCameraBounds,
   computeFocalScroll,
   computePinchGpuTransform,
   computeWheelZoomTarget,
@@ -15,6 +17,10 @@ import {
   SPATIAL_DOUBLE_TAP_ZOOM,
   SPATIAL_MAX_ZOOM,
   SPATIAL_MIN_ZOOM,
+  stepCameraInertia,
+  zoomCameraAroundPoint,
+  type CameraBounds,
+  type CameraState,
   type FocalPoint,
   type PinchGpuTransform,
 } from '@/features/reader/zoomController';
@@ -24,42 +30,40 @@ export {
   computePinchGpuTransform,
   computeWheelZoomTarget,
   isDoubleTap,
+  type CameraBounds,
+  type CameraState,
   type FocalPoint,
   type PinchGpuTransform,
 };
 
-function resetGpuTransform(el: HTMLElement | null | undefined): void {
+function applyCameraTransform(el: HTMLElement | null | undefined, cam: CameraState): void {
   if (!el) return;
-  el.style.transform = '';
-  el.style.transformOrigin = '';
-  el.style.willChange = '';
-}
-
-function applyGpuTransform(el: HTMLElement | null | undefined, tf: PinchGpuTransform): void {
-  if (!el) return;
+  const isIdentity =
+    Math.abs(cam.scale - 1) <= 0.001 && Math.abs(cam.tx) <= 0.25 && Math.abs(cam.ty) <= 0.25;
+  if (isIdentity) {
+    el.style.transform = '';
+    el.style.transformOrigin = '';
+    el.style.willChange = '';
+    return;
+  }
   el.style.transformOrigin = '0 0';
   el.style.willChange = 'transform';
-  el.style.transform = `translate3d(${tf.tx.toFixed(2)}px, ${tf.ty.toFixed(2)}px, 0) scale(${tf.relScale.toFixed(4)})`;
+  el.style.transform = `translate3d(${cam.tx.toFixed(2)}px, ${cam.ty.toFixed(2)}px, 0) scale(${cam.scale.toFixed(4)})`;
 }
 
 interface UseViewportZoomPanOptions {
   containerRef: RefObject<HTMLElement | null>;
-  /** Elemento interno que recebe `transform: translate3d(...) scale(...)` via GPU durante pinça/wheel. */
   contentRef?: RefObject<HTMLElement | null>;
   zoom: number;
   minZoom?: number;
   maxZoom?: number;
   doubleTapZoom?: number;
   drawMode?: boolean;
-  /** Quando `true` (ex.: modo paginado), só captura arraste de 1 dedo se houver zoom > 1 ou overflow horizontal. */
+  /** Quando `true` (paginado), câmera 2D pura GPU (tx/ty/scale). Quando `false` (rolagem), tx GPU + scrollTop vertical. */
   paginatedMode?: boolean;
-  /**
-   * Quando `true`, mantém o `transform` GPU congelado na escala final após soltar a pinça
-   * (ou encerrar `Ctrl + rolagem`) até o motor chamar `notifyRenderReady()`, evitando piscar
-   * enquanto a página nítida é renderizada em segundo plano.
-   */
   awaitRenderReady?: boolean;
-  /** Callback de toque simples atrasado em touch/pen para evitar abrir a barra no 1º toque de um toque duplo. */
+  /** Mantém o layout CSS base em escala 100% e dirige zoom/movimento 100% pela câmera GPU. */
+  gpuCameraMode?: boolean;
   onSingleTap?: (clientX: number, clientY: number) => void;
   onZoomChange?: (nextZoom: number) => void;
 }
@@ -78,14 +82,13 @@ function midpoint(a: PointerPos, b: PointerPos): PointerPos {
 }
 
 /**
- * Controlador unificado de zoom e gestos para formatos espaciais (PDF, CBZ, CBR, CB7 e imagens):
- * - Callback-ref (`attachContainer`): garante listeners nativos `wheel` e `touchmove`
- *   sempre conectados mesmo após `loading === true` ou troca entre paginado/contínuo.
- * - Pinça contínua (2 dedos) 100% GPU via rAF, inclusive iniciada sobre `[data-pdf-text]`.
- * - Troca atômica sem piscar (`awaitRenderReady` + `notifyRenderReady`).
- * - PC: `Ctrl + rolagem do mouse` com prévia GPU centrada no cursor e commit debounced.
- * - Arraste (pan) 2D fluido quando ampliado ou com overflow horizontal.
- * - Toque duplo com atraso cancelável no toque simples (nunca pisca a barra).
+ * Controlador unificado de câmera 2D GPU (zoom contínuo + pan livre + inércia + bordas elásticas):
+ * - Acompanha o dedo 1:1 em todas as direções (incluindo diagonal) sem re-renderizar o React.
+ * - Transição perfeita entre pinça (2 dedos) e arraste (1 dedo) sem levantar a mão nem dar saltos.
+ * - Resistência elástica (rubber-band) nas bordas, retorno suave e inércia exponencial ao soltar.
+ * - Ao reduzir até ~100%, retorna suavemente centralizada.
+ * - Com zoom ativo (`isZoomed === true`), arrastar nunca vira a página.
+ * - Desktop: arrastar com o mouse, roda comum para mover quando ampliado, Ctrl+roda centrado no cursor.
  */
 export function useViewportZoomPan({
   containerRef,
@@ -96,83 +99,258 @@ export function useViewportZoomPan({
   doubleTapZoom = SPATIAL_DOUBLE_TAP_ZOOM,
   drawMode = false,
   paginatedMode = false,
-  awaitRenderReady = false,
   onSingleTap,
   onZoomChange,
 }: UseViewportZoomPanOptions) {
   const [containerEl, setContainerEl] = useState<HTMLElement | null>(null);
-  const [commitSeq, setCommitSeq] = useState(0);
-  const [renderReadySeq, setRenderReadySeq] = useState(0);
-  const [isZoomPreviewActive, setIsZoomPreviewActive] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(zoom > 1.02);
+  const [isDragging, setIsDragging] = useState(false);
 
+  const cameraRef = useRef<CameraState>({ scale: Math.max(minZoom, Math.min(maxZoom, zoom)), tx: 0, ty: 0 });
   const pointersRef = useRef<Map<number, PointerPos>>(new Map());
-  const pinchRef = useRef<{
+  const pinchAnchorRef = useRef<{
     startDist: number;
-    startZoom: number;
-    startMidInContainer: FocalPoint;
-    startMidInContent: FocalPoint;
-    startScrollLeft: number;
+    startMid: FocalPoint;
+    startCamera: CameraState;
     startScrollTop: number;
-    latestZoom: number;
-    latestMidInContainer: FocalPoint;
-    latestTransform: PinchGpuTransform;
   } | null>(null);
-  const wheelZoomRef = useRef<{
-    startZoom: number;
-    startCursorInContainer: FocalPoint;
-    startCursorInContent: FocalPoint;
-    startScrollLeft: number;
-    startScrollTop: number;
-    latestZoom: number;
-    latestTransform: PinchGpuTransform;
-  } | null>(null);
-  const wheelCommitTimerRef = useRef<number | null>(null);
-  const awaitingTimerRef = useRef<number | null>(null);
-  const awaitingRenderRef = useRef(false);
-  const panRef = useRef<{
+  const panAnchorRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
-    lastX: number;
-    lastY: number;
-    pendingDx: number;
-    pendingDy: number;
+    startTx: number;
+    startTy: number;
+    startScrollTop: number;
     moved: boolean;
   } | null>(null);
-  const pinchRafRef = useRef<number | null>(null);
-  const panRafRef = useRef<number | null>(null);
+  const velocitySamplesRef = useRef<Array<{ t: number; x: number; y: number }>>([]);
+  const velocityRef = useRef<{ vx: number; vy: number }>({ vx: 0, vy: 0 });
+  const animRafRef = useRef<number | null>(null);
+  const drawRafRef = useRef<number | null>(null);
+  const wheelCommitTimerRef = useRef<number | null>(null);
+  const zoomEmitTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
-  const pendingScrollRef = useRef<{ left: number; top: number; clearGpu?: boolean } | null>(null);
   const suppressClickUntilRef = useRef(0);
-  const zoomRef = useRef(zoom);
+  const lastCommittedZoomRef = useRef(zoom);
+
   const onZoomChangeRef = useRef(onZoomChange);
   const onSingleTapRef = useRef(onSingleTap);
-  const awaitRenderReadyRef = useRef(awaitRenderReady);
+  const paginatedRef = useRef(paginatedMode);
+  const drawModeRef = useRef(drawMode);
 
   useEffect(() => {
-    zoomRef.current = zoom;
     onZoomChangeRef.current = onZoomChange;
     onSingleTapRef.current = onSingleTap;
-    awaitRenderReadyRef.current = awaitRenderReady;
-  }, [zoom, onZoomChange, onSingleTap, awaitRenderReady]);
+    paginatedRef.current = paginatedMode;
+    drawModeRef.current = drawMode;
+  }, [onZoomChange, onSingleTap, paginatedMode, drawMode]);
 
-  const clearAwaitingTimer = useCallback(() => {
-    if (awaitingTimerRef.current !== null) {
-      window.clearTimeout(awaitingTimerRef.current);
-      awaitingTimerRef.current = null;
+  const stopAnimation = useCallback(() => {
+    if (animRafRef.current !== null) {
+      window.cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
     }
   }, []);
 
+  const cancelSingleTapTimer = useCallback(() => {
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
+  }, []);
+
+  const measureSizes = useCallback(() => {
+    const container = containerRef.current;
+    const content = contentRef?.current;
+    const vw = container?.clientWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 960);
+    const vh = container?.clientHeight ?? (typeof window !== 'undefined' ? window.innerHeight : 720);
+    const cw = content ? Math.max(content.offsetWidth, content.scrollWidth, vw) : vw;
+    const ch = content ? Math.max(content.offsetHeight, content.scrollHeight, vh) : vh;
+    return {
+      viewport: { width: Math.max(1, vw), height: Math.max(1, vh) },
+      content: { width: Math.max(1, cw), height: Math.max(1, ch) },
+    };
+  }, [containerRef, contentRef]);
+
+  const getBounds = useCallback(
+    (scale: number): CameraBounds => {
+      const { viewport, content } = measureSizes();
+      if (!paginatedRef.current) {
+        // Em rolagem vertical, tx usa limites GPU e ty fica em [0..0] (vertical usa scrollTop nativo).
+        const horiz = computeCameraBounds(viewport, content, scale);
+        return { minTx: horiz.minTx, maxTx: horiz.maxTx, minTy: 0, maxTy: 0 };
+      }
+      return computeCameraBounds(viewport, content, scale);
+    },
+    [measureSizes],
+  );
+
+  const scheduleGpuFlush = useCallback(() => {
+    if (drawRafRef.current !== null) return;
+    drawRafRef.current = window.requestAnimationFrame(() => {
+      drawRafRef.current = null;
+      applyCameraTransform(contentRef?.current, cameraRef.current);
+    });
+  }, [contentRef]);
+
+  const flushCameraNow = useCallback(
+    (cam: CameraState) => {
+      cameraRef.current = cam;
+      applyCameraTransform(contentRef?.current, cam);
+    },
+    [contentRef],
+  );
+
+  const emitZoomDebounced = useCallback((nextScale: number, immediate = false) => {
+    const rounded = Math.round(nextScale * 1000) / 1000;
+    const zoomedFlag = rounded > 1.02;
+    setIsZoomed((prev) => (prev === zoomedFlag ? prev : zoomedFlag));
+
+    if (zoomEmitTimerRef.current !== null) {
+      window.clearTimeout(zoomEmitTimerRef.current);
+      zoomEmitTimerRef.current = null;
+    }
+
+    const commit = () => {
+      if (Math.abs(lastCommittedZoomRef.current - rounded) <= 0.002) return;
+      lastCommittedZoomRef.current = rounded;
+      onZoomChangeRef.current?.(rounded);
+    };
+
+    if (immediate) commit();
+    else {
+      zoomEmitTimerRef.current = window.setTimeout(() => {
+        zoomEmitTimerRef.current = null;
+        commit();
+      }, 90);
+    }
+  }, []);
+
+  const animateCameraTo = useCallback(
+    (target: CameraState, durationMs = 220) => {
+      stopAnimation();
+      const start = { ...cameraRef.current };
+      const startTime = performance.now();
+      const tick = (now: number) => {
+        const rawT = Math.max(0, Math.min(1, (now - startTime) / Math.max(1, durationMs)));
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const next: CameraState = {
+          scale: start.scale + (target.scale - start.scale) * eased,
+          tx: start.tx + (target.tx - start.tx) * eased,
+          ty: start.ty + (target.ty - start.ty) * eased,
+        };
+        flushCameraNow(next);
+        if (rawT < 1) {
+          animRafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          animRafRef.current = null;
+          emitZoomDebounced(target.scale, true);
+        }
+      };
+      animRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [stopAnimation, flushCameraNow, emitZoomDebounced],
+  );
+
+  const startInertiaAndSpring = useCallback(() => {
+    stopAnimation();
+    const cam = cameraRef.current;
+
+    // Ao reduzir até ~100%, retorna suavemente centralizada!
+    if (cam.scale <= 1.03 && cam.scale >= 0.97) {
+      const bounds = getBounds(1);
+      const target = clampCamera({ scale: 1, tx: 0, ty: 0 }, bounds);
+      animateCameraTo(target, 220);
+      return;
+    }
+
+    const bounds = getBounds(cam.scale);
+    const vx0 = velocityRef.current.vx;
+    const vy0 = paginatedRef.current ? velocityRef.current.vy : 0;
+    const speed = Math.hypot(vx0, vy0);
+    const clamped = clampCamera(cam, bounds);
+    const isOut = Math.abs(cam.tx - clamped.tx) > 0.5 || Math.abs(cam.ty - clamped.ty) > 0.5;
+
+    if (speed < 0.04 && !isOut) {
+      emitZoomDebounced(cam.scale, true);
+      return;
+    }
+
+    let lastTime = performance.now();
+    let v = { vx: vx0, vy: vy0 };
+    const tick = (now: number) => {
+      const dt = now - lastTime;
+      lastTime = now;
+      const step = stepCameraInertia(cameraRef.current, v, bounds, dt);
+      v = step.velocity;
+      flushCameraNow(step.camera);
+      if (step.settled) {
+        animRafRef.current = null;
+        velocityRef.current = { vx: 0, vy: 0 };
+        emitZoomDebounced(step.camera.scale, true);
+      } else {
+        animRafRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+    animRafRef.current = window.requestAnimationFrame(tick);
+  }, [stopAnimation, getBounds, animateCameraTo, flushCameraNow, emitZoomDebounced]);
+
+  const resetZoomSmooth = useCallback(() => {
+    const bounds = getBounds(1);
+    const target = clampCamera({ scale: 1, tx: 0, ty: 0 }, bounds);
+    animateCameraTo(target, 200);
+  }, [getBounds, animateCameraTo]);
+
+  // Sincroniza mudanças externas vindas de atalhos (Ctrl +/-/0) ou controles de aparência.
+  useEffect(() => {
+    const clamped = Math.max(minZoom, Math.min(maxZoom, zoom));
+    if (Math.abs(clamped - lastCommittedZoomRef.current) <= 0.002) return;
+    lastCommittedZoomRef.current = clamped;
+
+    const current = cameraRef.current;
+    if (Math.abs(clamped - current.scale) <= 0.005) return;
+
+    if (clamped <= 1.01 && clamped >= 0.99) {
+      resetZoomSmooth();
+      return;
+    }
+
+    const { viewport } = measureSizes();
+    const center = { x: viewport.width / 2, y: viewport.height / 2 };
+    const zoomed = zoomCameraAroundPoint(current, center, center, clamped, minZoom, maxZoom);
+    const bounds = getBounds(zoomed.scale);
+    const target = clampCamera(zoomed, bounds);
+    if (!paginatedRef.current && containerRef.current) {
+      const c = containerRef.current;
+      const safePrev = Math.max(0.1, current.scale);
+      const contentY = (c.scrollTop + center.y) / safePrev;
+      c.scrollTop = Math.max(0, contentY * target.scale - center.y);
+      target.ty = 0;
+    }
+    animateCameraTo(target, 180);
+  }, [zoom, minZoom, maxZoom, containerRef, measureSizes, getBounds, animateCameraTo, resetZoomSmooth]);
+
+  // Ao trocar modo paginado/rolagem, limpa translação residual e atualiza bounds.
+  useEffect(() => {
+    stopAnimation();
+    const scale = cameraRef.current.scale;
+    const bounds = getBounds(scale);
+    const next = Math.abs(scale - 1) <= 0.02
+      ? { scale: 1, tx: 0, ty: 0 }
+      : clampCamera(cameraRef.current, bounds);
+    flushCameraNow(next);
+  }, [paginatedMode, getBounds, stopAnimation, flushCameraNow]);
+
   useEffect(() => {
     return () => {
-      if (pinchRafRef.current !== null) window.cancelAnimationFrame(pinchRafRef.current);
-      if (panRafRef.current !== null) window.cancelAnimationFrame(panRafRef.current);
+      stopAnimation();
+      if (drawRafRef.current !== null) window.cancelAnimationFrame(drawRafRef.current);
       if (wheelCommitTimerRef.current !== null) window.clearTimeout(wheelCommitTimerRef.current);
-      if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
-      clearAwaitingTimer();
+      if (zoomEmitTimerRef.current !== null) window.clearTimeout(zoomEmitTimerRef.current);
+      cancelSingleTapTimer();
     };
-  }, [clearAwaitingTimer]);
+  }, [stopAnimation, cancelSingleTapTimer]);
 
   const attachContainer = useCallback(
     (node: HTMLElement | null) => {
@@ -182,112 +360,50 @@ export function useViewportZoomPan({
     [containerRef],
   );
 
+  // Mantido por compatibilidade de assinatura com PdfEngine.
   const notifyRenderReady = useCallback(() => {
-    if (!awaitingRenderRef.current && !pendingScrollRef.current) return;
-    awaitingRenderRef.current = false;
-    clearAwaitingTimer();
-    setRenderReadySeq((s) => s + 1);
-  }, [clearAwaitingTimer]);
+    applyCameraTransform(contentRef?.current, cameraRef.current);
+  }, [contentRef]);
 
-  const scheduleAwaitingFallback = useCallback(() => {
-    clearAwaitingTimer();
-    awaitingTimerRef.current = window.setTimeout(() => {
-      awaitingTimerRef.current = null;
-      if (awaitingRenderRef.current) {
-        awaitingRenderRef.current = false;
-        setRenderReadySeq((s) => s + 1);
-      }
-    }, 1200);
-  }, [clearAwaitingTimer]);
-
-  // Limpa transform GPU e aplica scroll focal atomicamente:
-  // - Se `awaitRenderReady` estiver ativo, espera `notifyRenderReady()` (zero flicker em PDF!).
-  // - Caso contrário, limpa assim que o React atualizar `zoom`.
-  useLayoutEffect(() => {
-    const pending = pendingScrollRef.current;
-    const container = containerRef.current;
-    if (!pending) return;
-    if (awaitingRenderRef.current) return;
-
-    pendingScrollRef.current = null;
-    if (pending.clearGpu) {
-      resetGpuTransform(contentRef?.current);
-      setIsZoomPreviewActive(false);
-    }
-    if (container) {
-      container.scrollLeft = pending.left;
-      container.scrollTop = pending.top;
-    }
-  }, [zoom, commitSeq, renderReadySeq, containerRef, contentRef]);
-
-  const cancelSingleTapTimer = useCallback(() => {
-    if (singleTapTimerRef.current !== null) {
-      window.clearTimeout(singleTapTimerRef.current);
-      singleTapTimerRef.current = null;
-    }
-  }, []);
-
-  const applyZoomAtPoint = useCallback(
-    (nextRaw: number, clientX: number, clientY: number) => {
+  const reanchorPanFromRemainingPointer = useCallback(
+    (pointerId: number, pos: PointerPos) => {
       const container = containerRef.current;
-      const clamped = Math.max(minZoom, Math.min(maxZoom, Math.round(nextRaw * 1000) / 1000));
-      const prev = zoomRef.current;
-      if (Math.abs(clamped - prev) <= 0.002) {
-        awaitingRenderRef.current = false;
-        clearAwaitingTimer();
-        resetGpuTransform(contentRef?.current);
-        setIsZoomPreviewActive(false);
-        return;
-      }
-      if (container) {
-        const rect = container.getBoundingClientRect();
-        const pos = computeFocalScroll(
-          { left: container.scrollLeft, top: container.scrollTop },
-          { x: clientX - rect.left, y: clientY - rect.top },
-          prev,
-          clamped,
-        );
-        pendingScrollRef.current = { ...pos, clearGpu: true };
-        if (awaitRenderReadyRef.current) {
-          awaitingRenderRef.current = true;
-          scheduleAwaitingFallback();
-        }
-      }
-      zoomRef.current = clamped;
-      onZoomChangeRef.current?.(clamped);
+      pinchAnchorRef.current = null;
+      panAnchorRef.current = {
+        pointerId,
+        startX: pos.x,
+        startY: pos.y,
+        startTx: cameraRef.current.tx,
+        startTy: cameraRef.current.ty,
+        startScrollTop: container?.scrollTop ?? 0,
+        moved: true,
+      };
+      velocitySamplesRef.current = [{ t: performance.now(), x: pos.x, y: pos.y }];
+      velocityRef.current = { vx: 0, vy: 0 };
     },
-    [containerRef, contentRef, minZoom, maxZoom, clearAwaitingTimer, scheduleAwaitingFallback],
+    [containerRef],
   );
 
-  const commitWheelZoom = useCallback(() => {
-    const wz = wheelZoomRef.current;
-    if (!wz) return;
-    wheelZoomRef.current = null;
-    const finalZoom = Math.max(minZoom, Math.min(maxZoom, Math.round(wz.latestZoom * 1000) / 1000));
-    const ratio = finalZoom / Math.max(0.1, wz.startZoom);
-    const contentX = wz.startScrollLeft + wz.startCursorInContainer.x;
-    const contentY = wz.startScrollTop + wz.startCursorInContainer.y;
-    pendingScrollRef.current = {
-      left: Math.max(0, contentX * ratio - wz.startCursorInContainer.x),
-      top: Math.max(0, contentY * ratio - wz.startCursorInContainer.y),
-      clearGpu: true,
+  const startPinchAnchor = useCallback(() => {
+    const container = containerRef.current;
+    const cRect = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const entries = Array.from(pointersRef.current.values());
+    if (entries.length < 2) return;
+    const a = entries[0]!;
+    const b = entries[1]!;
+    const mid = midpoint(a, b);
+    panAnchorRef.current = null;
+    pinchAnchorRef.current = {
+      startDist: Math.max(12, dist(a, b)),
+      startMid: { x: mid.x - cRect.left, y: mid.y - cRect.top },
+      startCamera: { ...cameraRef.current },
+      startScrollTop: container?.scrollTop ?? 0,
     };
-    if (Math.abs(finalZoom - wz.startZoom) > 0.002) {
-      if (awaitRenderReadyRef.current) {
-        awaitingRenderRef.current = true;
-        scheduleAwaitingFallback();
-      }
-      zoomRef.current = finalZoom;
-      onZoomChangeRef.current?.(finalZoom);
-    } else {
-      awaitingRenderRef.current = false;
-      clearAwaitingTimer();
-      setCommitSeq((s) => s + 1);
-    }
-  }, [minZoom, maxZoom, clearAwaitingTimer, scheduleAwaitingFallback]);
+    velocitySamplesRef.current = [];
+    velocityRef.current = { vx: 0, vy: 0 };
+  }, [containerRef]);
 
-  // Listeners nativos `touchmove` e `wheel` conectados via callback-ref (`containerEl`),
-  // garantindo funcionamento em PDF, HQ e imagens mesmo após carregamento assíncrono ou troca de modo.
+  // Listeners nativos `touchmove` e `wheel` conectados via callback-ref (`containerEl`).
   useEffect(() => {
     const container = containerEl ?? containerRef.current;
     if (!container) return;
@@ -295,51 +411,74 @@ export function useViewportZoomPan({
     const handleTouchMoveNative = (e: TouchEvent) => {
       if (e.touches.length >= 2) {
         e.preventDefault();
+        return;
+      }
+      if (!drawModeRef.current && paginatedRef.current && cameraRef.current.scale > 1.02) {
+        e.preventDefault();
       }
     };
 
     const handleWheelNative = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      e.stopPropagation();
-
       const cRect = container.getBoundingClientRect();
-      const contentEl = contentRef?.current;
-      const contentRect = contentEl?.getBoundingClientRect() ?? cRect;
-      const cursorInContainer = { x: e.clientX - cRect.left, y: e.clientY - cRect.top };
-      const cursorInContent = { x: e.clientX - contentRect.left, y: e.clientY - contentRect.top };
+      const cursor: FocalPoint = { x: e.clientX - cRect.left, y: e.clientY - cRect.top };
 
-      let wz = wheelZoomRef.current;
-      if (!wz) {
-        wz = {
-          startZoom: zoomRef.current,
-          startCursorInContainer: cursorInContainer,
-          startCursorInContent: cursorInContent,
-          startScrollLeft: container.scrollLeft,
-          startScrollTop: container.scrollTop,
-          latestZoom: zoomRef.current,
-          latestTransform: { relScale: 1, targetZoom: zoomRef.current, tx: 0, ty: 0 },
-        };
-        wheelZoomRef.current = wz;
-        setIsZoomPreviewActive(true);
+      // Ctrl + rolagem: zoom contínuo centrado no cursor!
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        stopAnimation();
+
+        const prevScale = cameraRef.current.scale;
+        const prevScrollTop = container.scrollTop;
+        const nextScale = computeWheelZoomTarget(prevScale, e.deltaY, minZoom, maxZoom);
+        const zoomed = zoomCameraAroundPoint(
+          cameraRef.current,
+          cursor,
+          cursor,
+          nextScale,
+          minZoom,
+          maxZoom,
+        );
+        const bounds = getBounds(zoomed.scale);
+        const clamped =
+          Math.abs(zoomed.scale - 1) <= 0.02
+            ? clampCamera({ scale: 1, tx: 0, ty: 0 }, bounds)
+            : clampCamera(zoomed, bounds);
+        if (!paginatedRef.current) {
+          const contentY = (prevScrollTop + cursor.y) / Math.max(0.1, prevScale);
+          container.scrollTop = Math.max(0, contentY * clamped.scale - cursor.y);
+          clamped.ty = 0;
+        }
+        flushCameraNow(clamped);
+        setIsZoomed(clamped.scale > 1.02);
+
+        if (wheelCommitTimerRef.current !== null) {
+          window.clearTimeout(wheelCommitTimerRef.current);
+        }
+        wheelCommitTimerRef.current = window.setTimeout(() => {
+          wheelCommitTimerRef.current = null;
+          emitZoomDebounced(cameraRef.current.scale, true);
+        }, 120);
+        return;
       }
 
-      const nextZoom = computeWheelZoomTarget(wz.latestZoom, e.deltaY, minZoom, maxZoom);
-      const relScale = nextZoom / Math.max(0.1, wz.startZoom);
-      const tx = cursorInContent.x - wz.startCursorInContent.x * relScale;
-      const ty = cursorInContent.y - wz.startCursorInContent.y * relScale;
-      wz.latestZoom = nextZoom;
-      wz.latestTransform = { relScale, targetZoom: nextZoom, tx, ty };
-
-      applyGpuTransform(contentEl, wz.latestTransform);
-
-      if (wheelCommitTimerRef.current !== null) {
-        window.clearTimeout(wheelCommitTimerRef.current);
+      // Desktop: roda normal move a página livremente quando ampliada no modo paginado.
+      if (paginatedRef.current && cameraRef.current.scale > 1.02) {
+        e.preventDefault();
+        stopAnimation();
+        const bounds = getBounds(cameraRef.current.scale);
+        const dx = e.shiftKey ? -e.deltaY : -e.deltaX;
+        const dy = e.shiftKey ? 0 : -e.deltaY;
+        const next = clampCamera(
+          {
+            scale: cameraRef.current.scale,
+            tx: cameraRef.current.tx + dx,
+            ty: cameraRef.current.ty + dy,
+          },
+          bounds,
+        );
+        flushCameraNow(next);
       }
-      wheelCommitTimerRef.current = window.setTimeout(() => {
-        wheelCommitTimerRef.current = null;
-        commitWheelZoom();
-      }, 120);
     };
 
     container.addEventListener('touchmove', handleTouchMoveNative, { passive: false });
@@ -348,127 +487,99 @@ export function useViewportZoomPan({
       container.removeEventListener('touchmove', handleTouchMoveNative);
       container.removeEventListener('wheel', handleWheelNative);
     };
-  }, [containerEl, containerRef, contentRef, minZoom, maxZoom, commitWheelZoom]);
-
-  const commitPinch = useCallback(() => {
-    const pinch = pinchRef.current;
-    if (!pinch) return;
-    pinchRef.current = null;
-    if (pinchRafRef.current !== null) {
-      window.cancelAnimationFrame(pinchRafRef.current);
-      pinchRafRef.current = null;
-    }
-
-    const finalZoom = Math.max(
-      minZoom,
-      Math.min(maxZoom, Math.round(pinch.latestZoom * 1000) / 1000),
-    );
-    const ratio = finalZoom / Math.max(0.1, pinch.startZoom);
-    const contentX = pinch.startScrollLeft + pinch.startMidInContainer.x;
-    const contentY = pinch.startScrollTop + pinch.startMidInContainer.y;
-
-    // NÃO limpa transform GPU aqui: congela até o novo bitmap nítido ficar pronto (Item 2)!
-    pendingScrollRef.current = {
-      left: Math.max(0, contentX * ratio - pinch.latestMidInContainer.x),
-      top: Math.max(0, contentY * ratio - pinch.latestMidInContainer.y),
-      clearGpu: true,
-    };
-
-    if (Math.abs(finalZoom - pinch.startZoom) > 0.002) {
-      if (awaitRenderReadyRef.current) {
-        awaitingRenderRef.current = true;
-        scheduleAwaitingFallback();
-      }
-      zoomRef.current = finalZoom;
-      onZoomChangeRef.current?.(finalZoom);
-    } else {
-      awaitingRenderRef.current = false;
-      clearAwaitingTimer();
-      setCommitSeq((s) => s + 1);
-    }
-  }, [minZoom, maxZoom, clearAwaitingTimer, scheduleAwaitingFallback]);
+  }, [
+    containerEl,
+    containerRef,
+    minZoom,
+    maxZoom,
+    stopAnimation,
+    getBounds,
+    flushCameraNow,
+    emitZoomDebounced,
+  ]);
 
   const shouldSuppressClick = useCallback(
     () => performance.now() < suppressClickUntilRef.current,
     [],
   );
 
+  const pushVelocitySample = (x: number, y: number) => {
+    const now = performance.now();
+    const arr = velocitySamplesRef.current;
+    arr.push({ t: now, x, y });
+    while (arr.length > 5 || (arr.length > 1 && now - arr[0]!.t > 90)) {
+      arr.shift();
+    }
+    if (arr.length >= 2) {
+      const first = arr[0]!;
+      const last = arr[arr.length - 1]!;
+      const dt = Math.max(1, last.t - first.t);
+      velocityRef.current = {
+        vx: Math.max(-2.6, Math.min(2.6, (last.x - first.x) / dt)),
+        vy: Math.max(-2.6, Math.min(2.6, (last.y - first.y) / dt)),
+      };
+    }
+  };
+
   const onPointerDown = useCallback(
     (e: PointerEvent<HTMLElement>) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, input, textarea, a')) return;
 
-      // Sempre registra o ponteiro — inclusive sobre `[data-pdf-text]` — para a pinça funcionar em PDF (Item 3)!
+      stopAnimation();
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (pointersRef.current.size >= 2) {
         cancelSingleTapTimer();
-        // Cancela seleção textual ativa quando um gesto de pinça com 2 dedos inicia.
         try {
           window.getSelection()?.removeAllRanges();
         } catch {
           // Ignora
         }
-        const container = containerRef.current;
-        const cRect = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
-        const contentRect = contentRef?.current?.getBoundingClientRect() ?? cRect;
-        const scrollLeft = container?.scrollLeft ?? 0;
-        const scrollTop = container?.scrollTop ?? 0;
-        const [a, b] = Array.from(pointersRef.current.values()) as [PointerPos, PointerPos];
-        const mid = midpoint(a, b);
-        const startMidInContainer = { x: mid.x - cRect.left, y: mid.y - cRect.top };
-        const startMidInContent = { x: mid.x - contentRect.left, y: mid.y - contentRect.top };
-
-        pinchRef.current = {
-          startDist: Math.max(12, dist(a, b)),
-          startZoom: zoomRef.current,
-          startMidInContainer,
-          startMidInContent,
-          startScrollLeft: scrollLeft,
-          startScrollTop: scrollTop,
-          latestZoom: zoomRef.current,
-          latestMidInContainer: startMidInContainer,
-          latestTransform: { relScale: 1, targetZoom: zoomRef.current, tx: 0, ty: 0 },
-        };
-        panRef.current = null;
+        startPinchAnchor();
         suppressClickUntilRef.current = performance.now() + 550;
-        setIsZoomPreviewActive(true);
+        setIsDragging(true);
         return;
       }
 
       if (drawMode || pointersRef.current.size > 1) return;
 
-      // Com 1 dedo sobre texto selecionável do PDF a 100%, deixa a seleção livre.
       const onPdfText = Boolean(target?.closest('[data-pdf-text]'));
-      const container = containerRef.current;
-      const hasHorizontalOverflow =
-        container !== null && container.scrollWidth > container.clientWidth + 4;
-      const hasVerticalOverflow =
-        container !== null && container.scrollHeight > container.clientHeight + 4;
+      const { viewport, content } = measureSizes();
+      const canPanContent =
+        cameraRef.current.scale > 1.02 ||
+        content.width * cameraRef.current.scale > viewport.width + 4 ||
+        (paginatedRef.current && content.height * cameraRef.current.scale > viewport.height + 4);
 
-      if (onPdfText && zoomRef.current <= 1.02 && !hasHorizontalOverflow) {
+      // Com 1 dedo/mouse a 100% sobre texto selecionável do PDF, deixa seleção livre.
+      if (onPdfText && !canPanContent) {
         return;
       }
 
-      // Em modo paginado com zoom 100% sem overflow horizontal, libera arraste de virada de página.
-      const shouldPan = paginatedMode
-        ? zoomRef.current > 1.02 || hasHorizontalOverflow
-        : zoomRef.current > 1.02 || hasHorizontalOverflow || hasVerticalOverflow;
-
-      if (shouldPan) {
-        panRef.current = {
+      if (canPanContent) {
+        const container = containerRef.current;
+        panAnchorRef.current = {
           pointerId: e.pointerId,
           startX: e.clientX,
           startY: e.clientY,
-          lastX: e.clientX,
-          lastY: e.clientY,
-          pendingDx: 0,
-          pendingDy: 0,
+          startTx: cameraRef.current.tx,
+          startTy: cameraRef.current.ty,
+          startScrollTop: container?.scrollTop ?? 0,
           moved: false,
         };
+        velocitySamplesRef.current = [{ t: performance.now(), x: e.clientX, y: e.clientY }];
+        velocityRef.current = { vx: 0, vy: 0 };
+        setIsDragging(true);
+        if (e.pointerType === 'mouse' && target) {
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignora
+          }
+        }
       }
     },
-    [containerRef, contentRef, drawMode, paginatedMode, cancelSingleTapTimer],
+    [containerRef, drawMode, stopAnimation, cancelSingleTapTimer, startPinchAnchor, measureSizes],
   );
 
   const onPointerMove = useCallback(
@@ -478,88 +589,119 @@ export function useViewportZoomPan({
 
       const container = containerRef.current;
 
-      // Pinça com 2 dedos: APENAS transform GPU contínuo via rAF (zero re-render React!).
-      const pinch = pinchRef.current;
+      // 1) Pinça contínua com 2+ dedos (zoom centrado + movimento simultâneo + bordas elásticas).
+      const pinch = pinchAnchorRef.current;
       if (pinch && pointersRef.current.size >= 2) {
         const cRect = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
-        const contentRect = contentRef?.current?.getBoundingClientRect() ?? cRect;
-        const [a, b] = Array.from(pointersRef.current.values()) as [PointerPos, PointerPos];
+        const entries = Array.from(pointersRef.current.values());
+        const a = entries[0]!;
+        const b = entries[1]!;
         const currDist = Math.max(12, dist(a, b));
-        const currMid = midpoint(a, b);
-        const currMidInContainer = { x: currMid.x - cRect.left, y: currMid.y - cRect.top };
-        const currMidInContent = {
-          x: currMid.x - contentRect.left,
-          y: currMid.y - contentRect.top,
-        };
+        const currMidRaw = midpoint(a, b);
+        const currMid: FocalPoint = { x: currMidRaw.x - cRect.left, y: currMidRaw.y - cRect.top };
 
-        const tf = computePinchGpuTransform(
-          pinch.startZoom,
-          pinch.startDist,
-          currDist,
-          pinch.startMidInContent,
-          currMidInContent,
+        const rawScale = pinch.startCamera.scale * (currDist / pinch.startDist);
+        const transformed = zoomCameraAroundPoint(
+          pinch.startCamera,
+          pinch.startMid,
+          currMid,
+          rawScale,
           minZoom,
           maxZoom,
         );
-        pinch.latestZoom = tf.targetZoom;
-        pinch.latestMidInContainer = currMidInContainer;
-        pinch.latestTransform = tf;
-        suppressClickUntilRef.current = performance.now() + 550;
-
-        if (pinchRafRef.current === null) {
-          pinchRafRef.current = window.requestAnimationFrame(() => {
-            pinchRafRef.current = null;
-            const activePinch = pinchRef.current;
-            if (!activePinch) return;
-            applyGpuTransform(contentRef?.current, activePinch.latestTransform);
-          });
+        const { viewport } = measureSizes();
+        const bounds = getBounds(transformed.scale);
+        cameraRef.current = {
+          scale: transformed.scale,
+          tx: applyRubberBand(transformed.tx, bounds.minTx, bounds.maxTx, viewport.width),
+          ty: paginatedRef.current
+            ? applyRubberBand(transformed.ty, bounds.minTy, bounds.maxTy, viewport.height)
+            : 0,
+        };
+        if (!paginatedRef.current && container) {
+          const contentY =
+            (pinch.startScrollTop + pinch.startMid.y) / Math.max(0.1, pinch.startCamera.scale);
+          container.scrollTop = Math.max(0, contentY * transformed.scale - currMid.y);
         }
+        suppressClickUntilRef.current = performance.now() + 550;
+        scheduleGpuFlush();
         return;
       }
 
-      // Pan com 1 dedo / mouse quando ampliado (batched em rAF).
-      const pan = panRef.current;
-      if (!pan || pan.pointerId !== e.pointerId || !container) return;
+      // 2) Arraste 1:1 com 1 dedo / mouse (com inércia e resistência elástica nas bordas).
+      const pan = panAnchorRef.current;
+      if (!pan || pan.pointerId !== e.pointerId) return;
 
-      const totalDist = Math.hypot(e.clientX - pan.startX, e.clientY - pan.startY);
-      if (!pan.moved && totalDist < 8) return;
+      const dx = e.clientX - pan.startX;
+      const dy = e.clientY - pan.startY;
+      if (!pan.moved && Math.hypot(dx, dy) < 6) return;
 
       pan.moved = true;
       cancelSingleTapTimer();
-      pan.pendingDx += e.clientX - pan.lastX;
-      pan.pendingDy += e.clientY - pan.lastY;
-      pan.lastX = e.clientX;
-      pan.lastY = e.clientY;
       suppressClickUntilRef.current = performance.now() + 300;
+      pushVelocitySample(e.clientX, e.clientY);
 
-      if (panRafRef.current === null) {
-        panRafRef.current = window.requestAnimationFrame(() => {
-          panRafRef.current = null;
-          const activePan = panRef.current;
-          const c = containerRef.current;
-          if (!activePan || !c) return;
-          c.scrollLeft -= activePan.pendingDx;
-          c.scrollTop -= activePan.pendingDy;
-          activePan.pendingDx = 0;
-          activePan.pendingDy = 0;
-        });
+      const { viewport } = measureSizes();
+      const bounds = getBounds(cameraRef.current.scale);
+      const rawTx = pan.startTx + dx;
+      const nextTx = applyRubberBand(rawTx, bounds.minTx, bounds.maxTx, viewport.width);
+
+      if (paginatedRef.current) {
+        const rawTy = pan.startTy + dy;
+        const nextTy = applyRubberBand(rawTy, bounds.minTy, bounds.maxTy, viewport.height);
+        cameraRef.current = {
+          scale: cameraRef.current.scale,
+          tx: nextTx,
+          ty: nextTy,
+        };
+      } else {
+        cameraRef.current = {
+          scale: cameraRef.current.scale,
+          tx: nextTx,
+          ty: 0,
+        };
+        if (container) {
+          container.scrollTop = Math.max(0, pan.startScrollTop - dy);
+        }
       }
+      scheduleGpuFlush();
     },
-    [containerRef, contentRef, minZoom, maxZoom, cancelSingleTapTimer],
+    [containerRef, minZoom, maxZoom, measureSizes, getBounds, cancelSingleTapTimer, scheduleGpuFlush],
   );
 
   const onPointerUp = useCallback(
     (e: PointerEvent<HTMLElement>) => {
-      const wasPinching = pinchRef.current !== null;
-      const pan = panRef.current;
+      const wasPinching = pinchAnchorRef.current !== null;
+      const pan = panAnchorRef.current;
       const didPanMove = Boolean(pan && pan.pointerId === e.pointerId && pan.moved);
 
       pointersRef.current.delete(e.pointerId);
-      if (wasPinching && pointersRef.current.size < 2) {
-        commitPinch();
+
+      // Transição 2 → 1 dedo SEM levantar a mão e SEM salto!
+      if (wasPinching && pointersRef.current.size === 1) {
+        const [remainingId, remainingPos] = Array.from(pointersRef.current.entries())[0]!;
+        reanchorPanFromRemainingPointer(remainingId, remainingPos);
+        emitZoomDebounced(cameraRef.current.scale, false);
+        return;
       }
+
+      if (wasPinching && pointersRef.current.size === 0) {
+        pinchAnchorRef.current = null;
+        setIsDragging(false);
+        startInertiaAndSpring();
+        return;
+      }
+
       if (pan && pan.pointerId === e.pointerId) {
-        panRef.current = null;
+        panAnchorRef.current = null;
+      }
+
+      if (pointersRef.current.size === 0) {
+        setIsDragging(false);
+        if (didPanMove) {
+          startInertiaAndSpring();
+          return;
+        }
       }
 
       if (wasPinching || didPanMove || drawMode || e.button !== 0) return;
@@ -570,7 +712,7 @@ export function useViewportZoomPan({
         if (sel.trim().length > 0) return;
       }
 
-      // Em touch/pen: adia toque simples por 240 ms para toque duplo NUNCA abrir/fechar a barra.
+      // Em touch/pen: adia toque simples por 240 ms para toque duplo nunca piscar a barra.
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
         const now = performance.now();
         const current = { time: now, x: e.clientX, y: e.clientY };
@@ -578,8 +720,31 @@ export function useViewportZoomPan({
           lastTapRef.current = null;
           cancelSingleTapTimer();
           suppressClickUntilRef.current = now + 480;
-          const nextZoom = zoomRef.current > 1.2 ? 1 : doubleTapZoom;
-          applyZoomAtPoint(nextZoom, e.clientX, e.clientY);
+          const isCurrentlyZoomed = cameraRef.current.scale > 1.2;
+          if (isCurrentlyZoomed) {
+            resetZoomSmooth();
+          } else {
+            const cRect = containerRef.current?.getBoundingClientRect() ?? { left: 0, top: 0 };
+            const focal: FocalPoint = { x: e.clientX - cRect.left, y: e.clientY - cRect.top };
+            const prevScale = cameraRef.current.scale;
+            const prevScrollTop = containerRef.current?.scrollTop ?? 0;
+            const zoomed = zoomCameraAroundPoint(
+              cameraRef.current,
+              focal,
+              focal,
+              doubleTapZoom,
+              minZoom,
+              maxZoom,
+            );
+            const bounds = getBounds(zoomed.scale);
+            const target = clampCamera(zoomed, bounds);
+            if (!paginatedRef.current && containerRef.current) {
+              const contentY = (prevScrollTop + focal.y) / Math.max(0.1, prevScale);
+              containerRef.current.scrollTop = Math.max(0, contentY * target.scale - focal.y);
+              target.ty = 0;
+            }
+            animateCameraTo(target, 220);
+          }
         } else {
           lastTapRef.current = current;
           if (onSingleTapRef.current) {
@@ -595,24 +760,48 @@ export function useViewportZoomPan({
         }
       }
     },
-    [applyZoomAtPoint, commitPinch, doubleTapZoom, drawMode, cancelSingleTapTimer],
+    [
+      containerRef,
+      doubleTapZoom,
+      minZoom,
+      maxZoom,
+      drawMode,
+      reanchorPanFromRemainingPointer,
+      emitZoomDebounced,
+      startInertiaAndSpring,
+      cancelSingleTapTimer,
+      resetZoomSmooth,
+      getBounds,
+      animateCameraTo,
+    ],
   );
 
   const onPointerCancel = useCallback(
     (e: PointerEvent<HTMLElement>) => {
       pointersRef.current.delete(e.pointerId);
-      if (pinchRef.current && pointersRef.current.size < 2) {
-        commitPinch();
+      if (pinchAnchorRef.current && pointersRef.current.size === 1) {
+        const [remainingId, remainingPos] = Array.from(pointersRef.current.entries())[0]!;
+        reanchorPanFromRemainingPointer(remainingId, remainingPos);
+        return;
       }
-      if (panRef.current?.pointerId === e.pointerId) panRef.current = null;
+      if (pointersRef.current.size === 0) {
+        pinchAnchorRef.current = null;
+        panAnchorRef.current = null;
+        setIsDragging(false);
+        startInertiaAndSpring();
+      }
       cancelSingleTapTimer();
     },
-    [commitPinch, cancelSingleTapTimer],
+    [reanchorPanFromRemainingPointer, startInertiaAndSpring, cancelSingleTapTimer],
   );
+
+  const isZoomPreviewActive = isDragging || isZoomed;
 
   return {
     attachContainer,
     notifyRenderReady,
+    isZoomed,
+    isDragging,
     isZoomPreviewActive,
     shouldSuppressClick,
     gestureHandlers: {

@@ -127,14 +127,25 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const ratio = (clientX - rect.left) / Math.max(rect.width, 1);
+      // Com zoom ativo, tocar nas laterais não vira página acidentalmente; apenas centro alterna HUD.
+      if (zoom > 1.02) {
+        if (ratio >= 0.25 && ratio <= 0.75) onCenterTap?.();
+        return;
+      }
       if (ratio < 0.25) onSideTap?.('left');
       else if (ratio > 0.75) onSideTap?.('right');
       else onCenterTap?.();
     },
-    [activeScrollRef, disableTapZones, onCenterTap, onSideTap],
+    [activeScrollRef, disableTapZones, zoom, onCenterTap, onSideTap],
   );
 
-  const { attachContainer, shouldSuppressClick, gestureHandlers } = useViewportZoomPan({
+  const {
+    attachContainer,
+    isZoomed,
+    isDragging,
+    shouldSuppressClick,
+    gestureHandlers,
+  } = useViewportZoomPan({
     containerRef: activeScrollRef,
     contentRef: activeContentRef,
     zoom,
@@ -143,6 +154,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
     doubleTapZoom: 2,
     drawMode: disableTapZones,
     paginatedMode: flowMode === 'paginated',
+    gpuCameraMode: true,
     onSingleTap: (x) => {
       lastTouchHandledAtRef.current = performance.now();
       handleTapAtClientX(x);
@@ -660,13 +672,16 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
           {...gestureHandlers}
-          style={{ touchAction: 'pan-x pan-y' }}
-          className="h-full w-full overflow-auto bg-bg"
+          style={{
+            touchAction: isZoomed || isDragging ? 'none' : 'pan-y',
+            cursor: isZoomed ? (isDragging ? 'grabbing' : 'grab') : undefined,
+          }}
+          className="h-full w-full overflow-x-hidden overflow-y-auto bg-bg"
         >
           <div ref={scrolledContentRef} className="flex min-w-full flex-col items-center gap-1 py-0.5">
             {meta.pageNames.map((_, idx) => {
               const nat = naturalSizes[idx] ?? { width: 800, height: 1200 };
-              const dims = computeComicImageDimensions(fitMode, stageSize, nat, zoom, false);
+              const dims = computeComicImageDimensions(fitMode, stageSize, nat, 1, false);
               const inWindow = loadedWindow.keepSet.has(idx);
               const style =
                 fitMode === 'original'
@@ -738,7 +753,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
       fitMode,
       stageSize,
       naturalSizes[idx] ?? null,
-      zoom,
+      1,
       isPair,
     );
     const alignClass =
@@ -784,7 +799,7 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
             fitMode,
             stageSize,
             naturalSizes[idx] ?? null,
-            zoom,
+            1,
             isPair,
           );
           return (
@@ -856,15 +871,15 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
       fitMode,
       stageSize,
       naturalSizes[idx] ?? null,
-      zoom,
+      1,
       displayedPages.length > 1,
     );
     return dims.width * displayedPages.length > stageSize.width + 6;
   });
 
-  // Item 7: permite arrastar para avançar/voltar mesmo se a animação estiver desativada,
-  // e bloqueia somente quando há zoom/overflow horizontal ou modo desenho.
-  const allowSwipeTurn = !disableTapZones && !spreadNeedsHorizontalScroll && zoom <= 1.02;
+  // Item 7 + v0.7.0 Item 1: permite arrastar para avançar/voltar mesmo se a animação estiver desativada,
+  // e bloqueia sempre quando há zoom ativo, overflow horizontal ou modo desenho.
+  const allowSwipeTurn = !disableTapZones && !isZoomed && !spreadNeedsHorizontalScroll && zoom <= 1.02;
 
   const programmaticDoubleBook =
     prevPages !== null ? buildDoubleBookPayload(prevPages, displayedPages, direction) : null;
@@ -881,8 +896,11 @@ export const ComicEngine = forwardRef<ReaderHandle, ComicEngineProps>(function C
         ref={attachContainer}
         onClick={handleContainerClick}
         {...gestureHandlers}
-        style={{ touchAction: 'pan-x pan-y' }}
-        className="flex h-full w-full overflow-auto bg-bg"
+        style={{
+          touchAction: isZoomed || isDragging || spreadNeedsHorizontalScroll ? 'none' : 'pan-x pan-y',
+          cursor: isZoomed || spreadNeedsHorizontalScroll ? (isDragging ? 'grabbing' : 'grab') : undefined,
+        }}
+        className="flex h-full w-full overflow-hidden bg-bg"
       >
         <div
           ref={paginatedContentRef}

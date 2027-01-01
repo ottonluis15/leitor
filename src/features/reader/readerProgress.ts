@@ -354,14 +354,15 @@ export function computeReflowChapterProgress({
     }
   }
 
-  // Caso 3: 1 capítulo = 1 seção (usa contagem de páginas da seção quando disponível).
+  // Caso 3: 1 capítulo = 1 seção — prioriza fração de conteúdo (estável ao mudar fonte, zoom ou orientação).
+  if (typeof sectionFraction === 'number' && Number.isFinite(sectionFraction)) {
+    return clampPct(sectionFraction * 100);
+  }
+
+  // Fallback de página caso a fração da seção ainda não tenha sido informada.
   if (sectionPages && sectionPages.total > 0) {
     const cur = Math.max(1, Math.min(sectionPages.total, sectionPages.current));
     return clampPct((cur / sectionPages.total) * 100);
-  }
-
-  if (typeof sectionFraction === 'number' && Number.isFinite(sectionFraction)) {
-    return clampPct(sectionFraction * 100);
   }
 
   // Fallback seguro caso o motor ainda não tenha informado fração da seção.

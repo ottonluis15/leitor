@@ -76,6 +76,41 @@ declare module '@foliate/overlayer.js' {
   }
 }
 
+declare module '@foliate/progress.js' {
+  export interface FoliateSectionLike {
+    size: number;
+    linear?: string;
+  }
+
+  export class SectionProgress {
+    sizes: number[];
+    sizeTotal: number;
+    sectionFractions: number[];
+    constructor(sections: FoliateSectionLike[], sizePerLoc: number, sizePerTimeUnit: number);
+    getProgress(
+      index: number,
+      fractionInSection: number,
+      pageFraction?: number,
+    ): {
+      fraction: number;
+      section: { current: number; total: number };
+      location: { current: number; next: number; total: number };
+      time: { section: number; total: number };
+    };
+    getSection(fraction: number): [number, number];
+  }
+
+  export class TOCProgress {
+    init(args: {
+      toc: Array<{ label: string; href: string; subitems?: unknown[] }>;
+      ids: string[];
+      splitHref: (href: string) => [string, string?] | string[];
+      getFragment: (doc: Document, id: string) => Element | null;
+    }): Promise<void>;
+    getProgress(index: number, range: Range | null): { label: string; href: string } | null | undefined;
+  }
+}
+
 declare module '@foliate/view.js' {
   export interface FoliateRelocateDetail {
     fraction?: number;

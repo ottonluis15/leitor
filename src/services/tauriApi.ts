@@ -216,6 +216,9 @@ export const tauriApi = {
   getComicMetadata(bookId: string): Promise<ComicMetadata> {
     return invoke<ComicMetadata>('get_comic_metadata', { bookId });
   },
+  getEpubEntrySizes(bookId: string): Promise<Record<string, number>> {
+    return invoke<Record<string, number>>('get_epub_entry_sizes', { bookId });
+  },
   readTxtDocument(bookId: string): Promise<TxtDocument> {
     return invoke<TxtDocument>('read_txt_document', { bookId });
   },

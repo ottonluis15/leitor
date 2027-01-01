@@ -23,7 +23,7 @@ use crate::security::archive_guard::{
 use crate::security::html_sanitizer::{sanitize_css, sanitize_markup};
 use crate::AppState;
 
-const EPUB_STRICT_CSP: &str = "default-src 'none'; img-src book: http://book.localhost data: blob:; style-src book: http://book.localhost 'unsafe-inline'; font-src book: http://book.localhost data:; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none';";
+const EPUB_STRICT_CSP: &str = "default-src 'none'; img-src book: http://book.localhost data: blob:; style-src book: http://book.localhost 'unsafe-inline'; font-src book: http://book.localhost data: http://tauri.localhost https://tauri.localhost tauri: http://localhost:1420; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none';";
 
 fn with_cors(mut builder: http::response::Builder) -> http::response::Builder {
     builder = builder
@@ -67,12 +67,18 @@ fn mime_for_epub_entry(path: &str) -> &'static str {
         "image/webp"
     } else if lower.ends_with(".gif") {
         "image/gif"
+    } else if lower.ends_with(".avif") {
+        "image/avif"
     } else if lower.ends_with(".woff2") {
         "font/woff2"
     } else if lower.ends_with(".woff") {
         "font/woff"
-    } else if lower.ends_with(".ttf") || lower.ends_with(".otf") {
+    } else if lower.ends_with(".otf") {
+        "font/otf"
+    } else if lower.ends_with(".ttf") {
         "font/ttf"
+    } else if lower.ends_with(".smil") {
+        "application/smil+xml; charset=utf-8"
     } else {
         "application/octet-stream"
     }
@@ -300,7 +306,15 @@ fn handle_epub_entry(
     entry_path: &str,
     is_head: bool,
 ) -> Response<Vec<u8>> {
-    let safe_path = match validate_entry_path(entry_path) {
+    let stripped = entry_path
+        .split('#')
+        .next()
+        .unwrap_or(entry_path)
+        .split('?')
+        .next()
+        .unwrap_or(entry_path);
+
+    let safe_path = match validate_entry_path(stripped) {
         Ok(p) => p,
         Err(e) => return error_response(StatusCode::FORBIDDEN, &e.to_string()),
     };
@@ -315,7 +329,12 @@ fn handle_epub_entry(
         Err(e) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()),
     };
 
-    let mut entry = match archive.by_name(&safe_path) {
+    let resolved_index = find_zip_entry_index(&mut archive, &safe_path);
+    let Some(entry_idx) = resolved_index else {
+        return error_response(StatusCode::NOT_FOUND, "Entrada não encontrada no EPUB.");
+    };
+
+    let mut entry = match archive.by_index(entry_idx) {
         Ok(e) => e,
         Err(_) => return error_response(StatusCode::NOT_FOUND, "Entrada não encontrada no EPUB."),
     };
@@ -555,6 +574,28 @@ fn handle_comic_thumb(
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+/// Localiza índice de uma entrada no ZIP do EPUB com busca exata e fallback case-insensitive
+/// (útil para EPUB 2 antigos com caminhos de capitalização inconsistente).
+pub(crate) fn find_zip_entry_index<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    safe_path: &str,
+) -> Option<usize> {
+    if let Some(idx) = archive.index_for_name(safe_path) {
+        return Some(idx);
+    }
+    let target_lower = safe_path.to_lowercase();
+    for idx in 0..archive.len() {
+        if let Ok(entry) = archive.by_index_raw(idx) {
+            if let Ok(name) = entry.name() {
+                if name.to_lowercase() == target_lower {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn sniff_image_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
         "image/png"
@@ -571,5 +612,43 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
         "image/avif"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn epub_csp_allows_embedded_app_fonts_and_blocks_scripts() {
+        assert!(EPUB_STRICT_CSP.contains("script-src 'none'"));
+        assert!(EPUB_STRICT_CSP.contains("http://tauri.localhost"));
+        assert!(EPUB_STRICT_CSP.contains("https://tauri.localhost"));
+        assert!(EPUB_STRICT_CSP.contains("http://localhost:1420"));
+    }
+
+    #[test]
+    fn epub_mime_and_case_insensitive_zip_lookup() {
+        assert_eq!(mime_for_epub_entry("img/a.avif"), "image/avif");
+        assert_eq!(mime_for_epub_entry("fonts/a.otf"), "font/otf");
+        assert_eq!(mime_for_epub_entry("audio/a.smil"), "application/smil+xml; charset=utf-8");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("book.epub");
+        let file = std::fs::File::create(&path).expect("create");
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file("OEBPS/Images/Cover.JPG", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"JPEGDATA").unwrap();
+        writer.finish().unwrap();
+
+        let reader = std::fs::File::open(&path).expect("open");
+        let mut archive = ZipArchive::new(reader).expect("zip");
+        assert!(find_zip_entry_index(&mut archive, "OEBPS/Images/Cover.JPG").is_some());
+        assert!(find_zip_entry_index(&mut archive, "oebps/images/cover.jpg").is_some());
+        assert!(find_zip_entry_index(&mut archive, "oebps/missing.jpg").is_none());
     }
 }

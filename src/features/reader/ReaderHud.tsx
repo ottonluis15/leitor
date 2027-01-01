@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
-  BookmarkCheck,
   ChevronLeft,
   ChevronRight,
   FlipHorizontal2,
@@ -15,7 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
-import { formatPageProgressLabel, pageFromFraction } from './readerProgress';
+import { formatPageProgressLabel } from './readerProgress';
 import { ReaderSegmentedProgressBar } from './ReaderSegmentedProgressBar';
 import type { ReaderLocation } from './readerTypes';
 
@@ -130,13 +129,14 @@ export function ReaderTopBar({
             onClick={onToggleBookmark}
             aria-label={isBookmarked ? 'Remover marcador' : 'Adicionar marcador'}
             aria-pressed={isBookmarked}
-            className="touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 hover:bg-bg-subtle"
+            className={`touch-target inline-flex items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-150 ${
+              isBookmarked ? 'bg-accent-solid text-on-accent' : 'hover:bg-bg-subtle'
+            }`}
           >
-            {isBookmarked ? (
-              <BookmarkCheck className="h-5 w-5 text-accent" aria-hidden="true" />
-            ) : (
-              <Bookmark className="h-5 w-5" aria-hidden="true" />
-            )}
+            <Bookmark
+              className={`h-5 w-5 ${isBookmarked ? 'fill-current' : ''}`}
+              aria-hidden="true"
+            />
           </button>
         </ActionTooltip>
         <ActionTooltip label={drawMode ? 'Sair do desenho' : 'Desenhar'} shortcut="D">
@@ -278,6 +278,9 @@ export function ReaderBottomBar({
       ? Math.max(0, Math.min(100, Math.round(location.chapterProgress)))
       : null;
 
+  const isReflow = location?.locatorType === 'cfi';
+  const bookPct = Math.max(0, Math.min(100, Math.round(location?.percentage ?? 0)));
+
   return (
     <footer className="relative shrink-0 border-t border-border bg-bg-elevated pb-[calc(10px+var(--safe-bottom))] pl-[calc(16px+var(--safe-left))] pr-[calc(16px+var(--safe-right))] pt-2.5">
       {scrubbing && previewThumb && (
@@ -292,86 +295,121 @@ export function ReaderBottomBar({
               className="h-20 w-auto rounded-[3px] bg-white object-contain"
             />
           )}
-          <span className="whitespace-nowrap text-[11px] font-medium text-text">
+          <span className="whitespace-nowrap text-[11px] font-medium tabular-nums text-text">
             Página {previewThumb.page}
             {totalPages ? ` de ${totalPages}` : ''}
           </span>
         </div>
       )}
 
-      <div className="mx-auto flex max-w-3xl flex-col gap-1.5">
-        <div className="flex items-center gap-2">
-          {hasChapters && onPrevChapter && (
-            <ActionTooltip label="Capítulo anterior" placement="top">
-              <button
-                type="button"
-                onClick={onPrevChapter}
-                aria-label="Capítulo anterior"
-                className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </ActionTooltip>
-          )}
+      <div className="mx-auto flex max-w-3xl flex-col gap-2">
+        {isReflow && chapterPct !== null && (
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="truncate text-text-muted">
+                {location?.chapterTitle ?? title}
+              </span>
+              <span className="shrink-0 font-medium tabular-nums text-text">
+                Capítulo: {chapterPct}%
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Progresso no capítulo atual"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={chapterPct}
+              className="h-1.5 w-full overflow-hidden rounded-[var(--radius-pill)] bg-border"
+            >
+              <div
+                className="h-full rounded-[var(--radius-pill)] bg-[var(--accent)] transition-[width] duration-150 ease-out"
+                style={{ width: `${chapterPct}%` }}
+              />
+            </div>
+          </div>
+        )}
 
-          {totalPages ? (
-            <input
-              type="range"
-              min={1}
-              max={totalPages}
-              step={1}
-              value={Math.min(totalPages, currentPage)}
-              aria-label="Progresso de leitura"
-              aria-valuetext={label}
-              dir={rtl ? 'rtl' : 'ltr'}
-              onPointerDown={() => setScrubbing(true)}
-              onPointerUp={() => setScrubbing(false)}
-              onPointerCancel={() => setScrubbing(false)}
-              onChange={(e) => {
-                const page = Number(e.target.value);
-                requestScrubPreview(page);
-                if (onSeekPage) onSeekPage(page);
-                else onSeekFraction(page / totalPages);
-              }}
-              className="w-full accent-[var(--accent-solid)]"
-            />
-          ) : (
-            <input
-              type="range"
-              min={0}
-              max={1000}
-              value={Math.round((location?.percentage ?? 0) * 10)}
-              aria-label="Progresso de leitura"
-              aria-valuetext={label}
-              dir={rtl ? 'rtl' : 'ltr'}
-              onChange={(e) => {
-                const frac = Number(e.target.value) / 1000;
-                if (totalPages && onSeekPage) onSeekPage(pageFromFraction(frac, totalPages));
-                else onSeekFraction(frac);
-              }}
-              className="w-full accent-[var(--accent-solid)]"
-            />
+        <div className="flex flex-col gap-1">
+          {isReflow && (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-text-muted">Livro</span>
+              <span className="font-medium tabular-nums text-text">Livro: {bookPct}%</span>
+            </div>
           )}
+          <div className="flex items-center gap-2">
+            {hasChapters && onPrevChapter && (
+              <ActionTooltip label="Capítulo anterior" placement="top">
+                <button
+                  type="button"
+                  onClick={onPrevChapter}
+                  aria-label="Capítulo anterior"
+                  className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </ActionTooltip>
+            )}
 
-          {hasChapters && onNextChapter && (
-            <ActionTooltip label="Próximo capítulo" placement="top">
-              <button
-                type="button"
-                onClick={onNextChapter}
-                aria-label="Próximo capítulo"
-                className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
-              >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </ActionTooltip>
-          )}
+            {isReflow || !totalPages ? (
+              <input
+                type="range"
+                min={0}
+                max={1000}
+                value={Math.round((location?.percentage ?? 0) * 10)}
+                aria-label="Progresso do livro"
+                aria-valuetext={isReflow ? `Livro: ${bookPct}%` : label}
+                dir={rtl ? 'rtl' : 'ltr'}
+                onChange={(e) => {
+                  const frac = Number(e.target.value) / 1000;
+                  onSeekFraction(frac);
+                }}
+                className="w-full accent-[var(--accent-solid)]"
+              />
+            ) : (
+              <input
+                type="range"
+                min={1}
+                max={totalPages}
+                step={1}
+                value={Math.min(totalPages, currentPage)}
+                aria-label="Progresso de leitura"
+                aria-valuetext={label}
+                dir={rtl ? 'rtl' : 'ltr'}
+                onPointerDown={() => setScrubbing(true)}
+                onPointerUp={() => setScrubbing(false)}
+                onPointerCancel={() => setScrubbing(false)}
+                onChange={(e) => {
+                  const page = Number(e.target.value);
+                  requestScrubPreview(page);
+                  if (onSeekPage) onSeekPage(page);
+                  else onSeekFraction(page / totalPages);
+                }}
+                className="w-full accent-[var(--accent-solid)]"
+              />
+            )}
+
+            {hasChapters && onNextChapter && (
+              <ActionTooltip label="Próximo capítulo" placement="top">
+                <button
+                  type="button"
+                  onClick={onNextChapter}
+                  aria-label="Próximo capítulo"
+                  className="touch-target inline-flex shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-text-muted transition-colors duration-150 hover:bg-bg-subtle hover:text-text"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </ActionTooltip>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2 text-xs text-text-muted">
           <span className="truncate">
             {location?.chapterTitle ?? title}
-            {chapterPct !== null && location?.chapterTitle ? (
-              <span className="ml-1.5 text-[11px] opacity-80">({chapterPct}% do cap.)</span>
+            {!isReflow && chapterPct !== null && location?.chapterTitle ? (
+              <span className="ml-1.5 text-[11px] tabular-nums opacity-80">
+                ({chapterPct}% do cap.)
+              </span>
             ) : null}
           </span>
           {onOpenGoToPage ? (

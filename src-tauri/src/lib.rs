@@ -114,6 +114,7 @@ pub fn run() {
             commands::reader::get_book_reader_prefs,
             commands::reader::save_book_reader_prefs,
             commands::reader::get_comic_metadata,
+            commands::reader::get_epub_entry_sizes,
             commands::reader::read_txt_document,
             // Anotações e exportação Markdown
             commands::annotations::list_annotations,

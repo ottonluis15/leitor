@@ -9,6 +9,7 @@ import {
   type ParsedReadingTableRow,
   type ReadingFieldDefinition,
 } from '../tableModel';
+import { computeAutoScrollVelocity, resolveDropColumnIndex } from '../columnDragMath';
 
 const SAMPLE_FIELDS: ReadingFieldDefinition[] = [
   ...DEFAULT_READING_FIELDS,
@@ -100,5 +101,25 @@ describe('tableModel (Tabelas de leitura v0.6.0)', () => {
     expect(getContrastTextColor('#000000')).toBe('#FFFFFF');
     expect(getContrastTextColor('#FFFFFF')).toBe('#141414');
     expect(getContrastTextColor('#FACC15')).toBe('#141414');
+  });
+
+  it('resolve coluna de destino e velocidade de auto-scroll no arraste de campos', () => {
+    const cols = [
+      { id: 'title', left: 48, width: 200 },
+      { id: 'status', left: 248, width: 150 },
+      { id: 'media_type', left: 398, width: 150 },
+      { id: 'notes', left: 548, width: 220 },
+    ];
+    expect(resolveDropColumnIndex(100, cols)).toBe('title');
+    expect(resolveDropColumnIndex(260, cols)).toBe('status');
+    expect(resolveDropColumnIndex(450, cols)).toBe('media_type');
+    expect(resolveDropColumnIndex(900, cols)).toBe('notes');
+    expect(resolveDropColumnIndex(100, [])).toBeNull();
+
+    expect(computeAutoScrollVelocity(200, 0, 500)).toBe(0);
+    expect(computeAutoScrollVelocity(10, 0, 500, 56, 14)).toBeLessThan(0);
+    expect(computeAutoScrollVelocity(490, 0, 500, 56, 14)).toBeGreaterThan(0);
+    expect(computeAutoScrollVelocity(0, 0, 500, 56, 14)).toBe(-14);
+    expect(computeAutoScrollVelocity(500, 0, 500, 56, 14)).toBe(14);
   });
 });

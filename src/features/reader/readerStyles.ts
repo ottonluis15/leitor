@@ -33,6 +33,7 @@ export function buildReflowCss(
   palette: ThemePalette,
   prefs: ReaderPreferences,
   origin = typeof window !== 'undefined' ? window.location.origin : '',
+  doublePage = false,
 ): string {
   const fontFaceRules = origin
     ? `
@@ -61,12 +62,15 @@ export function buildReflowCss(
     : '';
 
   const stack = fontStackFor(prefs.fontFamily);
-  const pad = marginPxFor(prefs.marginSize);
+  const pad = doublePage ? Math.min(marginPxFor(prefs.marginSize), 24) : marginPxFor(prefs.marginSize);
   const weight = Math.max(300, Math.min(700, Math.round(prefs.fontWeight ?? 400)));
   const boldWeight = Math.min(900, weight + 200);
 
   return `
 ${fontFaceRules}
+*, *::before, *::after {
+  box-sizing: border-box;
+}
 html, body {
   background: ${palette.bg} !important;
   color: ${palette.text} !important;
@@ -78,6 +82,12 @@ html, body {
 }
 body {
   padding-inline: ${pad}px !important;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+table {
+  max-width: 100% !important;
+  overflow-wrap: break-word;
 }
 p, li, blockquote, dd, dt {
   font-family: inherit !important;
@@ -92,9 +102,12 @@ strong, b, h1, h2, h3, h4, h5, h6 {
 a {
   color: ${palette.accentText} !important;
 }
-img, svg {
+img, svg, video {
   max-width: 100% !important;
+  max-height: 92vh !important;
   height: auto !important;
+  object-fit: contain;
+  break-inside: avoid;
 }
 `;
 }

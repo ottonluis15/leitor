@@ -908,8 +908,23 @@ class Loader {
     }
 }
 
-const getHTMLFragment = (doc, id) => doc.getElementById(id)
-    ?? doc.querySelector(`[name="${CSS.escape(id)}"]`)
+const safeDecodeURI = value => {
+    if (typeof value !== 'string') return value
+    try { return decodeURI(value) } catch { return value }
+}
+
+const safeDecodeURIComponent = value => {
+    if (typeof value !== 'string') return value
+    try { return decodeURIComponent(value) } catch { return value }
+}
+
+const getHTMLFragment = (doc, id) => {
+    const decoded = safeDecodeURIComponent(id)
+    return doc.getElementById(decoded)
+        ?? doc.getElementById(id)
+        ?? doc.querySelector(`[name="${CSS.escape(decoded)}"]`)
+        ?? doc.querySelector(`[name="${CSS.escape(id)}"]`)
+}
 
 const getPageSpread = properties => {
     for (const p of properties) {
@@ -1008,11 +1023,11 @@ ${doc.querySelector('parsererror').innerText}`)
         } catch(e) {
             console.warn(e)
         }
-        if (!this.toc && ncxPath) try {
+        if ((!this.toc || this.toc.length === 0) && ncxPath) try {
             const resolve = url => resolveURL(url, ncxPath)
             const ncx = parseNCX(await this.#loadXML(ncxPath), resolve)
-            this.toc = ncx.toc
-            this.pageList = ncx.pageList
+            if (ncx.toc?.length) this.toc = ncx.toc
+            if (!this.pageList?.length && ncx.pageList?.length) this.pageList = ncx.pageList
         } catch(e) {
             console.warn(e)
         }
@@ -1047,18 +1062,21 @@ ${doc.querySelector('parsererror').innerText}`)
     }
     resolveHref(href) {
         const [path, hash] = href.split('#')
-        const item = this.resources.getItemByHref(decodeURI(path))
+        const decodedPath = safeDecodeURI(path)
+        const item = this.resources.getItemByHref(decodedPath)
+            ?? this.resources.getItemByHref(path)
         if (!item) return null
         const index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
         const anchor = hash ? doc => getHTMLFragment(doc, hash) : () => 0
         return { index, anchor }
     }
     splitTOCHref(href) {
-        return href?.split('#') ?? []
+        if (!href) return []
+        const [path, hash] = href.split('#')
+        return [safeDecodeURI(path), hash ? safeDecodeURIComponent(hash) : undefined]
     }
     getTOCFragment(doc, id) {
-        return doc.getElementById(id)
-            ?? doc.querySelector(`[name="${CSS.escape(id)}"]`)
+        return getHTMLFragment(doc, id)
     }
     isExternal(uri) {
         return isExternal(uri)

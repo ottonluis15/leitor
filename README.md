@@ -2,19 +2,19 @@
 
 Aplicativo multiplataforma de leitura **100% offline, sem conta e não destrutivo** (nunca modifica os arquivos originais do usuário), construído com Tauri 2, React, TypeScript (`strict`), Tailwind CSS v4 e Rust.
 
-> **Versão atual:** **v0.6.0** — veja todas as novidades em [CHANGELOG.md](./CHANGELOG.md) e o histórico técnico em [PROGRESSO.md](./PROGRESSO.md).
+> **Versão atual:** **v0.7.0** — veja todas as novidades em [CHANGELOG.md](./CHANGELOG.md) e o histórico técnico em [PROGRESSO.md](./PROGRESSO.md).
 
 ## Formatos suportados
 - **Livros refluíveis:** `EPUB`, `MOBI`, `AZW3`, `FB2`, `TXT` (sem DRM).
 - **Layout fixo:** `PDF` (streaming via HTTP `206 Partial Content`, `TextLayer` oficial do PDF.js).
-- **HQs, mangás e imagens:** `CBZ`, `CBR`, `CB7` e pastas/arquivos de imagens (`PNG`, `JPG`, `JPEG`, `WEBP`, `GIF`, `AVIF`) em ordem natural, com subpastas como capítulos ou obras separadas.
+- **HQs, mangás e imagens:** `CBZ`, `CBR`, `CB7` (identificação automática pelo conteúdo via *magic bytes*, mesmo com extensão trocada) e pastas/arquivos de imagens (`PNG`, `JPG`, `JPEG`, `WEBP`, `GIF`, `AVIF`) em ordem natural, com subpastas como capítulos ou obras separadas.
 
 ## Principais recursos
 - **Biblioteca e organização:** capas em cache (incluindo backfill em segundo plano de PDFs e imagens AVIF via `<canvas>`), busca instantânea FTS5 (sem acentos), filtros, ordenação, favoritos, avaliação (1–5 estrelas), resenha, coleções completas e edição manual protegida de título/autor.
-- **Tabelas de leitura:** nova área **Tabelas** (barra lateral desktop, trilho tablet e barra inferior mobile) com múltiplas tabelas (criar, renomear, duplicar, excluir com desfazer), campos padrão (`Nº`, `Título`, `Status de leitura`, `Tipo`, `Observação`), campos personalizados (`Texto`, `Número`, `Data`, `Seleção`, `Caixa de marcar`), reordenação de colunas por arraste ou botões, busca/filtro/ordenação, visão em **Tabela** (com `Título` fixo no scroll mobile) ou **Cartões** e **Importar do histórico** sem duplicar nem sobrescrever edições.
+- **Tabelas de leitura:** área **Tabelas** (barra lateral desktop, trilho tablet e barra inferior mobile) com múltiplas tabelas (criar, renomear, duplicar, excluir com desfazer), campos padrão (`Nº`, `Título`, `Status de leitura`, `Tipo`, `Observação`), campos personalizados (`Texto`, `Número`, `Data`, `Seleção`, `Caixa de marcar`), reordenação de colunas por arrastar e soltar (mouse e toque com Pointer Events, prévia flutuante e auto-scroll nas bordas) ou botões acessíveis, busca/filtro/ordenação, visão em **Tabela** (com `Título` fixo no scroll mobile) ou **Cartões** e **Importar do histórico** sem duplicar nem sobrescrever edições.
 - **Importação segura e não destrutiva:** arquivos avulsos, pastas inteiras com subpastas (escolhendo entre capítulos ou obras separadas quando houver subpastas de imagens), detecção de duplicados por hash BLAKE3, religação automática de obras ausentes e suporte persistente ao **Storage Access Framework (SAF)** no Android (`content://`).
 - **Leitor em tela cheia:** botão explícito **Tela cheia** no desktop (`F11` / `Esc`) e no Android (modo imersivo real com `SHORT_EDGES`, restaurado ao sair do leitor), modos **Paginado** e **Contínuo**, barras que não cobrem a página, fundo seguindo o tema ativo, zoom padrão **100% = Tela inteira**, opção **Páginas carregadas por vez (1–5, padrão 3)**, animação de **livro real em página dupla** e **folha curva**, páginas horizontais isoladas e leitura RTL para mangás.
-- **Zoom unificado e gestos:** controlador unificado (`zoomController.ts` + `useViewportZoomPan`) cobrindo pinça, `Ctrl + rolagem`, toque duplo e `Ctrl +/-/0` em todos os 10 formatos (incluindo pinça em PDF mesmo sobre a camada de texto, troca atômica sem piscar ao soltar a pinça e ajuste de `fontSizePx` preservando a posição em livros refluíveis).
+- **Zoom 2D com câmera GPU e gestos:** controlador unificado (`zoomController.ts` + `useViewportZoomPan`) com câmera GPU (`translate3d` + `scale`), movimento livre em todas as direções (incluindo diagonal), transição contínua entre pinça (2 dedos) e arraste (1 dedo) sem saltos, resistência elástica nas bordas, inércia suave, centralização automática ao voltar a 100%, arraste com mouse e roda no desktop e renderização em alta resolução em segundo plano no PDF.
 - **Anotações e desenho livre:** grifos em múltiplas cores e notas de texto (CFI em EPUB/MOBI e retângulos normalizados em PDF), barra de seleção própria no leitor, desenho livre com traços presos à página (`[0..1]`), estabilizador de traço, pressão/borracha de stylus, desfazer/refazer, busca e exportação em Markdown.
 - **Conforto visual e dicionário offline:** temas **Branco, Creme, Escuro, Preto (OLED) e Personalizado**, fontes embutidas **Inter** e **Literata**, peso da fonte em refluíveis, controle de brilho no Android/desktop, temperatura de luz sobre a página e **6 dicionários bilíngues offline WikDict (PT/EN/ES, CC BY-SA 4.0)**.
 - **Atalhos no PC:** `←/→`, `PageUp/Down`, `Espaço/Shift+Espaço`, `Home/End`, `Ctrl +/-/0`, `F11`, `Ctrl+F`, `G`, `T`, `B`, `D`, `?` e `Esc`.
@@ -23,7 +23,7 @@ Aplicativo multiplataforma de leitura **100% offline, sem conta e não destrutiv
 ## Stack técnica
 - **Shell nativo:** Tauri 2 (`2.13.1`, `plugin-dialog 2.9.0`, `plugin-fs 2.8.0`)
 - **Frontend:** React `19.3.1`, TypeScript `6.0.3` (`strict`), Vite `8.4.5`, Tailwind CSS `4.3.5`, `lucide-react 1.95.0`
-- **Banco local:** SQLite gerenciado no Rust via `rusqlite 0.44.0` (`bundled`, `WAL`, `FTS5` com `remove_diacritics 2`, esquema **v5**)
+- **Banco local:** SQLite gerenciado no Rust via `rusqlite 0.44.0` (`bundled`, `WAL`, `FTS5` com `remove_diacritics 2`, esquema **v6**)
 - **Reflow:** [`foliate-js`](https://github.com/johnfactotum/foliate-js) vendorizado em `vendor/foliate-js` (commit `78914aef4466eb960965702401634c2cb348e9b1`, licença MIT, com correções locais para MOBI/AZW3)
 - **PDF:** `pdfjs-dist 6.5.438` com `PDFDataRangeTransport` customizado sobre `book://` e `TextLayer` oficial
 - **Dicionários:** pacotes **WikDict** (CC BY-SA 4.0) baixados sob demanda via `ureq` (`rustls`) + `flate2`
@@ -33,7 +33,7 @@ Aplicativo multiplataforma de leitura **100% offline, sem conta e não destrutiv
 - **Windows:** 10+ (WebView2)
 - **macOS:** 13+ (WKWebView)
 - **Linux:** WebKitGTK 4.1
-- **Android:** 10+ (API 29, `versionCode: 6000`)
+- **Android:** 10+ (API 29, `versionCode: 7000`)
 - **iOS:** 16+
 
 ## Licenças das dependências principais (zero AGPL)

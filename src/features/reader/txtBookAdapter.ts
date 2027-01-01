@@ -9,10 +9,15 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function buildTxtChapterXhtml(title: string, paragraphs: string[]): string {
+export function buildTxtChapterXhtml(
+  title: string,
+  paragraphs: string[],
+  includeHeading = true,
+): string {
   const body = paragraphs
     .map((p) => `<p>${escapeXml(p)}</p>`)
     .join('\n');
+  const heading = includeHeading ? `<h1>${escapeXml(title)}</h1>\n  ` : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
@@ -27,8 +32,7 @@ export function buildTxtChapterXhtml(title: string, paragraphs: string[]): strin
   </style>
 </head>
 <body>
-  <h1>${escapeXml(title)}</h1>
-  ${body}
+  ${heading}${body}
 </body>
 </html>`;
 }
@@ -64,7 +68,8 @@ export function createTxtFoliateBook(
 
   const sections = doc.chapters.map((chapter, idx) => {
     const id = `txt-ch-${idx}`;
-    const xhtml = buildTxtChapterXhtml(chapter.title, chapter.paragraphs);
+    const hasRealHeading = chapter.inToc ?? doc.hasToc !== false;
+    const xhtml = buildTxtChapterXhtml(chapter.title, chapter.paragraphs, hasRealHeading);
     const size = xhtml.length;
 
     return {
@@ -89,10 +94,13 @@ export function createTxtFoliateBook(
     };
   });
 
-  const toc = doc.chapters.map((chapter, idx) => ({
-    label: chapter.title,
-    href: `txt-ch-${idx}`,
-  }));
+  const toc = doc.chapters
+    .map((chapter, idx) => ({ chapter, idx }))
+    .filter(({ chapter }) => chapter.inToc ?? doc.hasToc !== false)
+    .map(({ chapter, idx }) => ({
+      label: chapter.title,
+      href: `txt-ch-${idx}`,
+    }));
 
   return {
     metadata: {

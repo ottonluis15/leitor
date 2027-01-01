@@ -1,3 +1,4 @@
+import { Bookmark } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { detectBookPlatform } from '@/services/bookProtocol';
 import { detectBookDictionaryPair, extractLookupWord } from '@/services/dictionaryLanguage';
@@ -968,6 +969,9 @@ export function ReaderScreen() {
                 onSideTap={handleSideTap}
                 onTextSelected={handleTextSelected}
                 onAnnotationClick={handleOpenAnnotation}
+                onExternalLink={(url) =>
+                  showToast({ message: `Link externo bloqueado por segurança: ${url}` })
+                }
                 onKeyDown={handleReaderKeyDown}
                 onDoubleTapZoom={() => handleAdjustZoom(settings.readerPrefs.fontSizePx >= 24 ? 'reset' : 1)}
                 onWheelZoom={(dir) => handleAdjustZoom(dir)}
@@ -1024,6 +1028,22 @@ export function ReaderScreen() {
               />
             )}
           </Suspense>
+
+          {/* Fita de marcador visível no canto superior direito mesmo com HUD oculto */}
+          {isBookmarked && (
+            <button
+              type="button"
+              onClick={() => void handleToggleBookmark()}
+              aria-label="Página marcada. Toque para remover o marcador."
+              className={`absolute right-[calc(10px+var(--safe-right))] z-30 flex h-11 w-11 items-start justify-center rounded-[var(--radius-sm)] transition-[top,opacity] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${
+                hudVisible ? 'top-1.5' : 'top-[calc(4px+var(--safe-top))]'
+              }`}
+            >
+              <span className="flex h-8 w-6 items-center justify-center rounded-b-[6px] rounded-t-[2px] bg-accent-solid text-on-accent shadow-md ring-1 ring-bg/40">
+                <Bookmark className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              </span>
+            </button>
+          )}
 
           {/* Pílula flutuante do modo Page Flip (espiar sem alterar o progresso salvo) */}
           {peekAnchor && (

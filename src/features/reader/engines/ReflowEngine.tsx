@@ -52,6 +52,7 @@ interface ReflowEngineProps {
   onSideTap: (side: 'left' | 'right') => void;
   onTextSelected?: (selection: TextSelectionInfo | null) => void;
   onAnnotationClick?: (annotation: AnnotationItem) => void;
+  onExternalLink?: (url: string) => void;
   onKeyDown?: (event: KeyboardEvent) => void;
   onDoubleTapZoom?: (dir: 'in' | 'out') => void;
   onWheelZoom?: (delta: 1 | -1) => void;
@@ -130,6 +131,94 @@ function countTocNodes(items: Array<{ subitems?: unknown[] }> = []): number {
     }
   }
   return total;
+}
+
+interface AutoTocTarget {
+  index: number;
+  selectorIndex: number;
+  text: string;
+}
+
+async function generateAutoTocFromHeadings(view: View): Promise<{
+  items: TocItem[];
+  targets: Map<string, AutoTocTarget>;
+}> {
+  const items: TocItem[] = [];
+  const targets = new Map<string, AutoTocTarget>();
+  const sections = view.book.sections ?? [];
+  const limit = Math.min(sections.length, 60);
+  const stack: Array<{ level: number; item: TocItem }> = [];
+
+  for (let secIdx = 0; secIdx < limit; secIdx += 1) {
+    const sec = sections[secIdx] as { id?: string; createDocument?: () => Promise<Document> };
+    if (!sec?.createDocument) continue;
+    try {
+      const doc = await sec.createDocument();
+      const headings = Array.from(doc.querySelectorAll('h1, h2, h3'));
+      headings.forEach((el, hIdx) => {
+        const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (text.length < 2 || text.length > 100) return;
+        const level = Number.parseInt(el.tagName.slice(1), 10) || 1;
+        let href: string;
+        if (el.id && sec.id) {
+          href = `${sec.id}#${el.id}`;
+        } else {
+          href = `auto-toc:${secIdx}:${hIdx}`;
+          targets.set(href, { index: secIdx, selectorIndex: hIdx, text });
+        }
+        const node: TocItem = { label: text, href };
+        while (stack.length > 0 && stack[stack.length - 1]!.level >= level) {
+          stack.pop();
+        }
+        if (stack.length === 0) {
+          items.push(node);
+        } else {
+          const parent = stack[stack.length - 1]!.item;
+          parent.subitems = parent.subitems ? [...parent.subitems, node] : [node];
+        }
+        stack.push({ level, item: node });
+      });
+    } catch {
+      // Ignora seção sem documento válido
+    }
+  }
+  return { items, targets };
+}
+
+function applyRealTocFractions(items: TocItem[], view: View): TocItem[] {
+  const secFracs = view.getSectionFractions?.() ?? [];
+  const walk = (list: TocItem[]): TocItem[] =>
+    list.map((item) => {
+      let realFrac = item.fraction ?? null;
+      if (secFracs.length > 1) {
+        const autoMatch = item.href.match(/^auto-toc:(\d+):/);
+        if (autoMatch) {
+          const secIdx = Number.parseInt(autoMatch[1]!, 10);
+          const f = secFracs[secIdx];
+          if (typeof f === 'number' && Number.isFinite(f)) {
+            realFrac = Math.max(0, Math.min(1, f));
+          }
+        } else {
+          try {
+            const res = view.resolveNavigation?.(item.href);
+            if (res && typeof res.index === 'number' && res.index >= 0) {
+              const f = secFracs[res.index];
+              if (typeof f === 'number' && Number.isFinite(f)) {
+                realFrac = Math.max(0, Math.min(1, f));
+              }
+            }
+          } catch {
+            // Mantém estimativa
+          }
+        }
+      }
+      return {
+        ...item,
+        fraction: realFrac,
+        subitems: item.subitems ? walk(item.subitems) : undefined,
+      };
+    });
+  return walk(items);
 }
 
 interface TocSpanInfo {
@@ -238,6 +327,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onSideTap,
     onTextSelected,
     onAnnotationClick,
+    onExternalLink,
     onKeyDown,
     onDoubleTapZoom,
     onWheelZoom,
@@ -250,6 +340,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
   const viewRef = useRef<View | null>(null);
   const txtBookRef = useRef<TxtFoliateBook | null>(null);
   const flatTocRef = useRef<TocItem[]>([]);
+  const autoTocTargetsRef = useRef<Map<string, AutoTocTarget>>(new Map());
   const tocSpanMapRef = useRef<Map<string, TocSpanInfo>>(new Map());
   const sameSectionBoundsRef = useRef<Map<string, { start: number; end: number }>>(new Map());
   const activeDocRef = useRef<{ doc: Document; index: number } | null>(null);
@@ -279,6 +370,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     onSideTap,
     onTextSelected,
     onAnnotationClick,
+    onExternalLink,
     onKeyDown,
     onDoubleTapZoom,
     onWheelZoom,
@@ -297,6 +389,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       onSideTap,
       onTextSelected,
       onAnnotationClick,
+      onExternalLink,
       onKeyDown,
       onDoubleTapZoom,
       onWheelZoom,
@@ -391,6 +484,13 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       const view = viewRef.current;
       if (!view) return;
       beginPageTransition();
+      if (locator.startsWith('auto-toc:')) {
+        const target = autoTocTargetsRef.current.get(locator);
+        if (target) {
+          void view.goTo(target.index);
+          return;
+        }
+      }
       if (locator.startsWith('fraction:')) {
         const frac = Number.parseFloat(locator.slice('fraction:'.length));
         if (Number.isFinite(frac)) {
@@ -513,9 +613,24 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     const handleCreateOverlay = () => {
       for (const ann of callbacksRef.current.annotations) {
         if ((ann.kind === 'highlight' || ann.kind === 'note') && ann.locatorType === 'cfi') {
-          void view.addAnnotation({ value: ann.locatorValue, color: ann.color });
+          appliedHighlightsRef.current.add(`${ann.locatorValue}::${ann.color}`);
+          void view.addAnnotation({ value: ann.locatorValue, color: ann.color }).catch(() => {
+            // Ignora CFI obsoleto/não resolvido nesta seção
+          });
         }
       }
+    };
+
+    const handleExternalLink = (ev: Event) => {
+      ev.preventDefault();
+      const detail = (ev as CustomEvent<{ href_?: string }>).detail;
+      if (detail?.href_) {
+        callbacksRef.current.onExternalLink?.(detail.href_);
+      }
+    };
+
+    const handleInternalLink = () => {
+      beginPageTransition();
     };
 
     const handleShowAnnotation = (ev: Event) => {
@@ -834,6 +949,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     view.addEventListener('draw-annotation', handleDrawAnnotation);
     view.addEventListener('create-overlay', handleCreateOverlay);
     view.addEventListener('show-annotation', handleShowAnnotation);
+    view.addEventListener('external-link', handleExternalLink);
+    view.addEventListener('link', handleInternalLink);
 
     const openBook = async () => {
       setLoading(true);
@@ -842,6 +959,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         let foliateBook: unknown;
 
         if (book.format === 'epub') {
+          const epubSizes = await tauriApi.getEpubEntrySizes(book.id).catch(() => ({} as Record<string, number>));
           const loader = {
             loadText: async (entryName: string): Promise<string | null> => {
               const res = await fetch(buildEpubEntryUrl(book.id, entryName));
@@ -853,7 +971,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
               const buf = await res.arrayBuffer();
               return new Blob([buf], { type: type ?? res.headers.get('content-type') ?? undefined });
             },
-            getSize: () => 0,
+            getSize: (entryName: string) =>
+              epubSizes[entryName] ?? epubSizes[entryName.toLowerCase()] ?? 0,
           };
           foliateBook = await new EPUB(loader).init();
         } else if (book.format === 'mobi' || book.format === 'azw3') {
@@ -882,8 +1001,18 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         if (cancelled) return;
 
         const rawToc = view.book.toc ?? [];
-        const totalToc = Math.max(1, countTocNodes(rawToc));
-        const mappedToc = mapTocItems(rawToc, { idx: 0 }, totalToc);
+        let mappedToc: TocItem[];
+        autoTocTargetsRef.current.clear();
+        if (rawToc.length > 0) {
+          const totalToc = Math.max(1, countTocNodes(rawToc));
+          mappedToc = applyRealTocFractions(mapTocItems(rawToc, { idx: 0 }, totalToc), view);
+        } else if (book.format === 'epub') {
+          const generated = await generateAutoTocFromHeadings(view);
+          autoTocTargetsRef.current = generated.targets;
+          mappedToc = applyRealTocFractions(generated.items, view);
+        } else {
+          mappedToc = [];
+        }
         flatTocRef.current = flattenToc(mappedToc);
         tocSpanMapRef.current = buildTocSpanMap(view, flatTocRef.current);
 
@@ -894,7 +1023,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
         } else {
           view.renderer.removeAttribute('animated');
         }
-        view.renderer.setStyles?.(buildReflowCss(palette, prefs));
+        view.renderer.setStyles?.(buildReflowCss(palette, prefs, undefined, doublePage));
 
         let restored = false;
         if (initialLocator && initialLocator.startsWith('epubcfi(')) {
@@ -959,6 +1088,8 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       view.removeEventListener('draw-annotation', handleDrawAnnotation);
       view.removeEventListener('create-overlay', handleCreateOverlay);
       view.removeEventListener('show-annotation', handleShowAnnotation);
+      view.removeEventListener('external-link', handleExternalLink);
+      view.removeEventListener('link', handleInternalLink);
       try {
         (view as View & { close?: () => void }).close?.();
       } catch {
@@ -1025,7 +1156,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     } else {
       view.renderer.removeAttribute('animated');
     }
-    view.renderer.setStyles?.(buildReflowCss(palette, prefs));
+    view.renderer.setStyles?.(buildReflowCss(palette, prefs, undefined, doublePage));
 
     if (fontChanged && savedLocator) {
       window.requestAnimationFrame(() => {
@@ -1073,7 +1204,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
       window.setTimeout(() => {
         const view = viewRef.current;
         if (view?.renderer) {
-          view.renderer.setStyles?.(buildReflowCss(palette, prefs));
+          view.renderer.setStyles?.(buildReflowCss(palette, prefs, undefined, doublePage));
         }
         if (view && activeDocRef.current) {
           sameSectionBoundsRef.current = measureSameSectionAnchors(
@@ -1088,7 +1219,7 @@ export const ReflowEngine = forwardRef<ReaderHandle, ReflowEngineProps>(function
     };
     window.addEventListener('orientationchange', onOrientation);
     return () => window.removeEventListener('orientationchange', onOrientation);
-  }, [palette, prefs]);
+  }, [palette, prefs, doublePage]);
 
   // Captura toques/cliques nas margens externas fora do iframe (Item 14).
   const handleHostClick = (e: ReactMouseEvent<HTMLDivElement>) => {

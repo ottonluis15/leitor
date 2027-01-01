@@ -10,6 +10,21 @@ export interface PinchGpuTransform {
   ty: number;
 }
 
+export interface CameraState {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+
+export interface CameraBounds {
+  minTx: number;
+  maxTx: number;
+  minTy: number;
+  maxTy: number;
+}
+
+export const DEFAULT_CAMERA: CameraState = { scale: 1, tx: 0, ty: 0 };
+
 export const SPATIAL_MIN_ZOOM = 0.5;
 export const SPATIAL_MAX_ZOOM = 4;
 export const SPATIAL_DOUBLE_TAP_ZOOM = 2;
@@ -135,4 +150,166 @@ export function isDoubleTap(
   const dt = next.time - prev.time;
   if (dt <= 0 || dt > maxDelayMs) return false;
   return Math.hypot(next.x - prev.x, next.y - prev.y) <= maxDistancePx;
+}
+
+/**
+ * Calcula os limites de translação `[minTx..maxTx]` e `[minTy..maxTy]`
+ * para uma câmera GPU (`transform-origin: 0 0`) de escala `scale`.
+ * Quando o conteúdo escalado cabe na viewport, centra automaticamente.
+ */
+export function computeCameraBounds(
+  viewport: { width: number; height: number },
+  content: { width: number; height: number },
+  scale: number,
+): CameraBounds {
+  const safeScale = Math.max(0.1, Number.isFinite(scale) ? scale : 1);
+  const scaledW = content.width * safeScale;
+  const scaledH = content.height * safeScale;
+
+  let minTx: number;
+  let maxTx: number;
+  if (scaledW > viewport.width) {
+    minTx = viewport.width - scaledW;
+    maxTx = 0;
+  } else {
+    const centeredX = (viewport.width - scaledW) / 2;
+    minTx = centeredX;
+    maxTx = centeredX;
+  }
+
+  let minTy: number;
+  let maxTy: number;
+  if (scaledH > viewport.height) {
+    minTy = viewport.height - scaledH;
+    maxTy = 0;
+  } else {
+    const centeredY = (viewport.height - scaledH) / 2;
+    minTy = centeredY;
+    maxTy = centeredY;
+  }
+
+  return { minTx, maxTx, minTy, maxTy };
+}
+
+/** Limita rigidamente a câmera dentro dos limites calculados. */
+export function clampCamera(camera: CameraState, bounds: CameraBounds): CameraState {
+  return {
+    scale: camera.scale,
+    tx: Math.max(bounds.minTx, Math.min(bounds.maxTx, camera.tx)),
+    ty: Math.max(bounds.minTy, Math.min(bounds.maxTy, camera.ty)),
+  };
+}
+
+/**
+ * Aplica resistência elástica (rubber-band) quando a translação ultrapassa `[min, max]`,
+ * mantendo sensação física natural e suave nas bordas.
+ */
+export function applyRubberBand(
+  value: number,
+  min: number,
+  max: number,
+  dimension: number,
+  resistance = 0.55,
+): number {
+  if (value >= min && value <= max) return value;
+  const safeDim = Math.max(120, dimension);
+  if (value < min) {
+    const over = min - value;
+    const damped = (over * safeDim * resistance) / (safeDim + over * resistance);
+    return min - damped;
+  }
+  const over = value - max;
+  const damped = (over * safeDim * resistance) / (safeDim + over * resistance);
+  return max + damped;
+}
+
+/**
+ * Transforma a câmera mantendo o ponto focal `prevFocal` do conteúdo colado
+ * exatamente em `nextFocal` (zoom centrado entre os dedos/cursor + movimento simultâneo).
+ */
+export function zoomCameraAroundPoint(
+  camera: CameraState,
+  prevFocal: FocalPoint,
+  nextFocal: FocalPoint,
+  nextScaleRaw: number,
+  minScale = SPATIAL_MIN_ZOOM,
+  maxScale = SPATIAL_MAX_ZOOM,
+): CameraState {
+  const safePrevScale = Math.max(0.1, Number.isFinite(camera.scale) ? camera.scale : 1);
+  const nextScale = Math.max(minScale, Math.min(maxScale, nextScaleRaw));
+  const contentX = (prevFocal.x - camera.tx) / safePrevScale;
+  const contentY = (prevFocal.y - camera.ty) / safePrevScale;
+  return {
+    scale: nextScale,
+    tx: nextFocal.x - contentX * nextScale,
+    ty: nextFocal.y - contentY * nextScale,
+  };
+}
+
+/**
+ * Avança um passo de física de inércia + retorno elástico às bordas (spring-back).
+ * Retorna `settled: true` quando velocidade e desvio das bordas são desprezíveis.
+ */
+export function stepCameraInertia(
+  camera: CameraState,
+  velocity: { vx: number; vy: number },
+  bounds: CameraBounds,
+  dtMs: number,
+): { camera: CameraState; velocity: { vx: number; vy: number }; settled: boolean } {
+  const dt = Math.max(1, Math.min(48, Number.isFinite(dtMs) ? dtMs : 16.67));
+  const target = clampCamera(camera, bounds);
+  const outX = camera.tx !== target.tx;
+  const outY = camera.ty !== target.ty;
+
+  // Fricção exponencial independente da taxa de quadros (~60Hz/120Hz).
+  const frameFactor = dt / 16.6667;
+  const friction = Math.pow(0.92, frameFactor);
+  const springFactor = 1 - Math.pow(0.76, frameFactor);
+
+  let nextTx = camera.tx;
+  let nextTy = camera.ty;
+  let nextVx = velocity.vx;
+  let nextVy = velocity.vy;
+
+  if (outX) {
+    nextTx += (target.tx - camera.tx) * springFactor;
+    nextVx = 0;
+  } else {
+    nextTx += nextVx * dt;
+    nextVx *= friction;
+    if (nextTx < bounds.minTx || nextTx > bounds.maxTx) {
+      nextTx = Math.max(bounds.minTx, Math.min(bounds.maxTx, nextTx));
+      nextVx = 0;
+    }
+  }
+
+  if (outY) {
+    nextTy += (target.ty - camera.ty) * springFactor;
+    nextVy = 0;
+  } else {
+    nextTy += nextVy * dt;
+    nextVy *= friction;
+    if (nextTy < bounds.minTy || nextTy > bounds.maxTy) {
+      nextTy = Math.max(bounds.minTy, Math.min(bounds.maxTy, nextTy));
+      nextVy = 0;
+    }
+  }
+
+  const settledX = Math.abs(nextTx - Math.max(bounds.minTx, Math.min(bounds.maxTx, nextTx))) < 0.35 && Math.abs(nextVx) < 0.015;
+  const settledY = Math.abs(nextTy - Math.max(bounds.minTy, Math.min(bounds.maxTy, nextTy))) < 0.35 && Math.abs(nextVy) < 0.015;
+  const settled = settledX && settledY;
+
+  if (settled) {
+    return {
+      camera: clampCamera({ scale: camera.scale, tx: nextTx, ty: nextTy }, bounds),
+      velocity: { vx: 0, vy: 0 },
+      settled: true,
+    };
+  }
+
+  return {
+    camera: { scale: camera.scale, tx: nextTx, ty: nextTy },
+    velocity: { vx: nextVx, vy: nextVy },
+    settled: false,
+  };
 }

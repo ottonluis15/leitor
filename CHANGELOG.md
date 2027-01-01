@@ -2,6 +2,32 @@
 
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 
+## [0.7.0] - 2026-12-31
+
+### Adicionado
+- **Câmera 2D GPU para zoom e movimento livre (`zoomController.ts` + `useViewportZoomPan.ts`):** movimento 1:1 em todas as direções (incluindo diagonal) via `translate3d(tx, ty, 0) scale(scale)` sem re-renderizar o React por quadro, resistência elástica (*rubber-band*) nas bordas com retorno suave, inércia exponencial após arraste, centralização automática ao reduzir para 100% e suporte a arraste com mouse (`grab`/`grabbing`) e roda do mouse no desktop em página simples, dupla e modo vertical.
+- **Arrastar e soltar colunas com mouse e toque em Tabelas (`columnDragMath.ts` + `TableGridView.tsx`):** reordenação via *Pointer Events* (`setPointerCapture` na alça `GripVertical` com `touch-action: none`), prévia flutuante em portal, barra vertical de destino e *auto-scroll* horizontal automático nas bordas, mantendo os botões acessíveis `←`/`→`.
+- **Tamanhos reais do EPUB via Central Directory (`get_epub_entry_sizes`):** novo comando Rust que lê os tamanhos descomprimidos sem descompressão, alimentando o cálculo real de progresso de capítulo e livro no `foliate-js`.
+- **Sumário automático em EPUB e detecção de sumário em TXT:** geração hierárquica a partir de `<h1>`–`<h3>` (até 60 seções da *spine*) quando o EPUB não possui TOC embutido; detecção em 2 estágios no TXT (`Sumário`/`Índice`/`Contents` com remoção de pontilhado e número de página ligado ao corpo, e fallback estrito para títulos isolados como `Capítulo 1`, `Parte II`, `Prólogo` com proteção contra falsos positivos em prosa e diálogo).
+- **Fita de marcador visível no leitor:** indicador persistente no canto superior direito da página (clicável para remover, área de toque de `44×44 px`) mesmo com os controles ocultos, além de ícone preenchido de alto contraste na barra superior em todos os temas.
+- **Detecção de formato por *magic bytes* em HQs/mangás (`detect_archive_kind`):** identifica ZIP (`cbz`), RAR (`cbr`) e 7z (`cb7`) pelo conteúdo real do arquivo mesmo quando a extensão estiver errada.
+- **VersionCode Android incrementado:** atualizado para `7000` em `src-tauri/tauri.conf.json`.
+
+### Alterado
+- **Barras de progresso claras em livros refluíveis (`ReaderHud.tsx`):** exibição separada de `Capítulo: X%` (barra própria) e `Livro: Y%` (slider navegável), usando `tabular-nums` e mantendo valores estáveis ao mudar fonte, zoom ou orientação.
+- **Estilo e leitura em EPUB (`readerStyles.ts`):** `box-sizing: border-box`, quebra de palavras longas (`overflow-wrap: break-word` em `body` e `table`), limites de mídia (`max-height: 92vh` e `object-fit: contain`) e margens laterais reduzidas automaticamente em página dupla.
+- **Opções unificadas de HQ/mangá (`ReaderAppearancePanel.tsx`):** controle **Página dupla** exibido na mesma seção (**Orientação de leitura**) para CBZ, CBR, CB7 e pastas de imagens, removendo o controle duplicado inferior.
+- **Configuração da janela desktop (`tauri.conf.json`):** adicionado `"dragDropEnabled": false` para impedir que o drag-and-drop nativo do Tauri intercepte os gestos da WebView.
+- **Renderização em alta resolução sob câmera GPU (`PdfEngine.tsx`):** backing store do canvas renderizado em escala proporcional ao zoom mantendo o tamanho CSS base fixo (`1x`), evitando zoom duplo e preservando o alinhamento exato da `TextLayer`, grifos e desenhos.
+- **TXT sem títulos sintéticos (`txtBookAdapter.ts`):** somente entradas reais (`inToc: true`) entram no sumário e recebem `<h1>`; trechos divididos automaticamente não geram entradas falsas.
+
+### Corrigido
+- **Progresso zerado/`NaN` em EPUB:** corrigido `loader.getSize: () => 0` no `ReflowEngine.tsx`, adicionado fallback de pesos uniformes no `SectionProgress` (`vendor/foliate-js/progress.js`) e priorizada a fração de conteúdo (`sectionFraction`) sobre `sectionPages` em `computeReflowChapterProgress`.
+- **Sumário e âncoras de EPUB:** corrigido fallback `if ((!this.toc || this.toc.length === 0) && ncxPath)` em `vendor/foliate-js/epub.js` (antes `[]` bloqueava `toc.ncx`), normalização `decodeURI`/`decodeURIComponent` em `resolveHref`, `splitTOCHref`, `getHTMLFragment` e `TOCProgress.init`, e cálculo real de frações por seção para cada item do sumário.
+- **Revisão geral do EPUB (`protocol.rs` e `ReflowEngine.tsx`):** liberadas as origens locais de fontes embutidas (`http://tauri.localhost`, `https://tauri.localhost`, `tauri:`, `http://localhost:1420`) na `EPUB_STRICT_CSP`, adicionados MIMEs `.avif`, `.otf` e `.smil`, remoção de `?query`/`#hash` antes da validação de path, busca case-insensitive de entradas no ZIP para EPUB 2 antigos, aviso em toast ao bloquear `external-link`, e reaplicação segura de grifos no evento `create-overlay`.
+- **Transição pinça ↔ arraste e bloqueio de virada com zoom:** `useViewportZoomPan.ts` agora reancora o ponteiro restante sem saltos ao alternar entre 2 e 1 dedos e bloqueia virada de página por arraste/toque lateral enquanto `isZoomed` estiver ativo.
+- **Opção "Página dupla" ausente/escondida em CBR e CB7:** unificada no painel de Aparência para todos os formatos de HQ/mangá.
+
 ## [0.6.0] - 2026-12-30
 
 ### Adicionado

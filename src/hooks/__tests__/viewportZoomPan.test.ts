@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { computeViewportInfo } from '../useBreakpoint';
 import {
   accumulateWheelFontDelta,
+  applyRubberBand,
+  clampCamera,
+  computeCameraBounds,
   computeFocalScroll,
   computePinchGpuTransform,
   computeReflowFontFromScale,
   computeShortcutZoom,
   computeWheelZoomTarget,
   isDoubleTap,
+  stepCameraInertia,
+  zoomCameraAroundPoint,
 } from '@/features/reader/zoomController';
 
 describe('zoomController & useBreakpoint (v0.6.0 Itens 1, 2, 3)', () => {
@@ -103,5 +108,69 @@ describe('zoomController & useBreakpoint (v0.6.0 Itens 1, 2, 3)', () => {
     const desktop = computeViewportInfo(1920, 1080, false);
     expect(desktop.isDesktop).toBe(true);
     expect(desktop.isTouchLandscape).toBe(false);
+  });
+
+  it('calcula limites 2D, resistência elástica, zoom focal e inércia da câmera GPU (v0.7.0)', () => {
+    // 1x cabe exato na viewport -> limites travados em 0 (centralizado).
+    const bounds1x = computeCameraBounds({ width: 800, height: 600 }, { width: 800, height: 600 }, 1);
+    expect(bounds1x).toEqual({ minTx: 0, maxTx: 0, minTy: 0, maxTy: 0 });
+
+    // 2x dobra o tamanho -> permite mover livremente de -800..0 e -600..0.
+    const bounds2x = computeCameraBounds({ width: 800, height: 600 }, { width: 800, height: 600 }, 2);
+    expect(bounds2x).toEqual({ minTx: -800, maxTx: 0, minTy: -600, maxTy: 0 });
+
+    // Zoom centrado entre os dedos + movimento diagonal simultâneo.
+    const zoomed = zoomCameraAroundPoint(
+      { scale: 1, tx: 0, ty: 0 },
+      { x: 200, y: 150 },
+      { x: 240, y: 180 },
+      2,
+      0.5,
+      4,
+    );
+    expect(zoomed).toEqual({ scale: 2, tx: -160, ty: -120 });
+
+    // Resistência elástica permite excesso suave sem acompanhar 1:1.
+    const overscrollRight = applyRubberBand(120, -800, 0, 800);
+    expect(overscrollRight).toBeGreaterThan(0);
+    expect(overscrollRight).toBeLessThan(120);
+
+    const overscrollLeft = applyRubberBand(-950, -800, 0, 800);
+    expect(overscrollLeft).toBeLessThan(-800);
+    expect(overscrollLeft).toBeGreaterThan(-950);
+
+    // Sem excesso, permanece idêntico.
+    expect(applyRubberBand(-200, -800, 0, 800)).toBe(-200);
+
+    // Inércia desacelera e converge até parar dentro dos limites.
+    const step = stepCameraInertia(
+      { scale: 2, tx: -100, ty: -100 },
+      { vx: -0.8, vy: 0.4 },
+      bounds2x,
+      16.67,
+    );
+    expect(step.settled).toBe(false);
+    expect(step.camera.tx).toBeLessThan(-100);
+    expect(step.camera.ty).toBeGreaterThan(-100);
+    expect(Math.abs(step.velocity.vx)).toBeLessThan(0.8);
+
+    // Retorno elástico puxa de volta para o limite ao soltar fora da borda.
+    const spring = stepCameraInertia(
+      { scale: 2, tx: 60, ty: -640 },
+      { vx: 0, vy: 0 },
+      bounds2x,
+      16.67,
+    );
+    expect(spring.camera.tx).toBeLessThan(60);
+    expect(spring.camera.tx).toBeGreaterThanOrEqual(0);
+    expect(spring.camera.ty).toBeGreaterThan(-640);
+    expect(spring.camera.ty).toBeLessThanOrEqual(-600);
+
+    // Clamp estrito.
+    expect(clampCamera({ scale: 2, tx: 50, ty: -900 }, bounds2x)).toEqual({
+      scale: 2,
+      tx: 0,
+      ty: -600,
+    });
   });
 });

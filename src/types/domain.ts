@@ -323,11 +323,13 @@ export interface BookDetails {
 export interface TxtChapter {
   title: string;
   paragraphs: string[];
+  inToc?: boolean;
 }
 
 export interface TxtDocument {
   encoding: string;
   chapters: TxtChapter[];
+  hasToc?: boolean;
 }
 
 export type AnnotationKind = 'highlight' | 'note' | 'drawing';

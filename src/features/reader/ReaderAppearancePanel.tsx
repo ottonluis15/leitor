@@ -346,7 +346,7 @@ export function ReaderAppearancePanel({
           </button>
         </div>
 
-        {(isReflow || isPdf) && flowMode === 'paginated' && (
+        {(isReflow || isPdf || isComic) && flowMode === 'paginated' && (
           <label className="touch-target flex cursor-pointer items-center justify-between gap-2 text-xs">
             <span>Página dupla (ideal em paisagem/tablet)</span>
             <input
@@ -588,16 +588,6 @@ export function ReaderAppearancePanel({
               Dir → Esq (Mangá)
             </button>
           </div>
-
-          <label className="touch-target flex cursor-pointer items-center justify-between text-xs">
-            <span>Página dupla</span>
-            <input
-              type="checkbox"
-              checked={Boolean(perBookPrefs.doublePage)}
-              onChange={(e) => onChangePerBookPrefs({ doublePage: e.target.checked })}
-              className="h-4 w-4 accent-[var(--accent-solid)]"
-            />
-          </label>
 
           <div
             role="radiogroup"

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowLeft,
@@ -11,6 +12,11 @@ import {
 } from 'lucide-react';
 import { ActionTooltip } from '@/components/common/ActionTooltip';
 import { TableCellEditor } from './TableCellEditor';
+import {
+  computeAutoScrollVelocity,
+  resolveDropColumnIndex,
+  type ColumnHitRect,
+} from './columnDragMath';
 import {
   type ParsedReadingTableRow,
   type ReadingCellValue,
@@ -34,6 +40,15 @@ interface TableGridViewProps {
   onDeleteRow: (row: ParsedReadingTableRow) => void;
 }
 
+interface ActiveColumnDrag {
+  fieldId: string;
+  fieldName: string;
+  pointerId: number;
+  x: number;
+  y: number;
+  targetId: string | null;
+}
+
 export function TableGridView({
   fields,
   rows,
@@ -49,13 +64,138 @@ export function TableGridView({
   onUpdateCell,
   onDeleteRow,
 }: TableGridViewProps) {
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<ActiveColumnDrag | null>(null);
+  const scrollWrapperRef = useRef<HTMLDivElement | null>(null);
+  const headerRefs = useRef<Map<string, HTMLTableCellElement>>(new Map());
+  const dragRef = useRef<ActiveColumnDrag | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const fieldsRef = useRef(fields);
+  const onReorderRef = useRef(onReorderFields);
+
+  useEffect(() => {
+    fieldsRef.current = fields;
+    onReorderRef.current = onReorderFields;
+  });
+
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const updateDropTarget = useCallback((pointerX: number) => {
+    const current = dragRef.current;
+    if (!current) return;
+    const rects: ColumnHitRect[] = [];
+    for (const f of fieldsRef.current) {
+      const th = headerRefs.current.get(f.id);
+      if (!th) continue;
+      const r = th.getBoundingClientRect();
+      rects.push({ id: f.id, left: r.left, width: r.width });
+    }
+    const nextTarget = resolveDropColumnIndex(pointerX, rects);
+    current.targetId = nextTarget;
+  }, []);
+
+  const startAutoScrollLoop = useCallback(() => {
+    if (autoScrollRafRef.current !== null) return;
+    const tick = () => {
+      const current = dragRef.current;
+      const wrapper = scrollWrapperRef.current;
+      if (!current || !wrapper) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const rect = wrapper.getBoundingClientRect();
+      const velocity = computeAutoScrollVelocity(current.x, rect.left, rect.right, 56, 14);
+      if (velocity !== 0) {
+        wrapper.scrollLeft += velocity;
+        updateDropTarget(current.x);
+        setDragState({ ...current });
+      }
+      autoScrollRafRef.current = window.requestAnimationFrame(tick);
+    };
+    autoScrollRafRef.current = window.requestAnimationFrame(tick);
+  }, [updateDropTarget]);
+
+  const finishDrag = useCallback(
+    (commit: boolean) => {
+      stopAutoScroll();
+      const active = dragRef.current;
+      dragRef.current = null;
+      setDragState(null);
+      if (commit && active && active.targetId && active.targetId !== active.fieldId) {
+        onReorderRef.current(active.fieldId, active.targetId);
+      }
+    },
+    [stopAutoScroll],
+  );
+
+  useEffect(() => {
+    return () => {
+      stopAutoScroll();
+    };
+  }, [stopAutoScroll]);
+
+  const handleGripPointerDown = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    field: ReadingFieldDefinition,
+  ) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    const initial: ActiveColumnDrag = {
+      fieldId: field.id,
+      fieldName: field.name,
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      targetId: field.id,
+    };
+    dragRef.current = initial;
+    updateDropTarget(e.clientX);
+    setDragState({ ...initial });
+    startAutoScrollLoop();
+  };
+
+  const handleGripPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    active.x = e.clientX;
+    active.y = e.clientY;
+    updateDropTarget(e.clientX);
+    setDragState({ ...active });
+  };
+
+  const handleGripPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignora se já liberado
+    }
+    finishDrag(true);
+  };
+
+  const handleGripPointerCancel = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    finishDrag(false);
+  };
 
   const titleFieldId = fields.find((f) => f.id === 'title')?.id ?? fields[0]?.id ?? null;
 
   return (
-    <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-border bg-bg-elevated">
+    <div
+      ref={scrollWrapperRef}
+      className="overflow-x-auto rounded-[var(--radius-lg)] border border-border bg-bg-elevated"
+    >
       <table className="w-full min-w-[640px] border-collapse text-left text-sm">
         <thead>
           <tr className="border-b border-border bg-bg-subtle/60">
@@ -65,7 +205,11 @@ export function TableGridView({
             {fields.map((field, index) => {
               const isSorted = sort?.fieldId === field.id;
               const isTitleSticky = field.id === titleFieldId;
-              const isDropTarget = dragOverId === field.id && draggingId !== field.id;
+              const isDragging = dragState?.fieldId === field.id;
+              const isDropTarget =
+                Boolean(dragState) &&
+                dragState?.targetId === field.id &&
+                dragState?.fieldId !== field.id;
               const widthClass =
                 field.id === 'title'
                   ? 'min-w-[200px]'
@@ -80,44 +224,37 @@ export function TableGridView({
               return (
                 <th
                   key={field.id}
-                  draggable
-                  onDragStart={() => setDraggingId(field.id)}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (dragOverId !== field.id) setDragOverId(field.id);
+                  ref={(el) => {
+                    if (el) headerRefs.current.set(field.id, el);
+                    else headerRefs.current.delete(field.id);
                   }}
-                  onDragLeave={() => {
-                    if (dragOverId === field.id) setDragOverId(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (draggingId && draggingId !== field.id) {
-                      onReorderFields(draggingId, field.id);
-                    }
-                    setDraggingId(null);
-                    setDragOverId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingId(null);
-                    setDragOverId(null);
-                  }}
-                  className={`group px-2 py-2 align-middle text-xs font-medium text-text-muted ${widthClass} ${
+                  className={`group relative px-2 py-2 align-middle text-xs font-medium text-text-muted transition-opacity duration-150 ${widthClass} ${
                     isTitleSticky
                       ? 'sticky left-0 z-10 border-r border-border bg-bg-elevated'
                       : ''
-                  } ${isDropTarget ? 'border-l-2 border-l-accent' : ''} ${
-                    draggingId === field.id ? 'opacity-50' : ''
-                  }`}
+                  } ${isDragging ? 'opacity-40' : ''}`}
                 >
+                  {isDropTarget && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-0 z-20 w-0.5 bg-accent"
+                    />
+                  )}
                   <div className="flex items-center justify-between gap-1">
                     <div className="flex min-w-0 flex-1 items-center gap-1">
-                      <span
+                      <button
+                        type="button"
+                        aria-label={`Arrastar para reordenar coluna ${field.name}`}
                         title="Arraste para reordenar coluna"
-                        className="cursor-grab text-text-muted/60 hover:text-text active:cursor-grabbing"
-                        aria-hidden="true"
+                        style={{ touchAction: 'none' }}
+                        onPointerDown={(e) => handleGripPointerDown(e, field)}
+                        onPointerMove={handleGripPointerMove}
+                        onPointerUp={handleGripPointerUp}
+                        onPointerCancel={handleGripPointerCancel}
+                        className="inline-flex h-7 w-6 shrink-0 cursor-grab select-none items-center justify-center rounded text-text-muted/70 transition-colors duration-150 hover:bg-bg hover:text-text active:cursor-grabbing"
                       >
-                        <GripVertical className="h-3.5 w-3.5 shrink-0" />
-                      </span>
+                        <GripVertical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      </button>
                       {field.locked ? (
                         <button
                           type="button"
@@ -279,6 +416,22 @@ export function TableGridView({
           )}
         </tbody>
       </table>
+
+      {dragState &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            style={{
+              transform: `translate3d(${Math.round(dragState.x - 16)}px, ${Math.round(dragState.y - 20)}px, 0)`,
+            }}
+            className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-accent bg-bg-elevated px-3 py-1.5 text-xs font-semibold text-text shadow-xl"
+          >
+            <GripVertical className="h-3.5 w-3.5 text-accent-text" aria-hidden="true" />
+            <span>{dragState.fieldName}</span>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

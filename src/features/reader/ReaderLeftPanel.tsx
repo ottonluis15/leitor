@@ -33,6 +33,15 @@ interface ReaderLeftPanelProps {
 
 type LeftTab = 'toc' | 'thumbs' | 'bookmarks';
 
+function safeDecodeHref(raw: string | null | undefined): string {
+  if (!raw) return '';
+  try {
+    return decodeURI(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function filterTocTree(items: TocItem[], query: string): TocItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return items;
@@ -221,7 +230,8 @@ export function ReaderLeftPanel({
         const key = `${prefix}${item.href}-${idx}`;
         const childMatched = item.subitems ? walk(item.subitems, `${key}/`) : false;
         const selfMatched =
-          (currentLocation.chapterHref && item.href === currentLocation.chapterHref) ||
+          (currentLocation.chapterHref &&
+            safeDecodeHref(item.href) === safeDecodeHref(currentLocation.chapterHref)) ||
           item.label === currentLocation.chapterTitle;
         if (childMatched) out.add(key);
         if (selfMatched || childMatched) matched = true;
@@ -297,7 +307,8 @@ export function ReaderLeftPanel({
         const isExpanded =
           Boolean(tocQuery.trim()) || expandedKeys.has(key) || autoExpandedKeys.has(key);
         const isCurrent = Boolean(
-          (currentLocation?.chapterHref && item.href === currentLocation.chapterHref) ||
+          (currentLocation?.chapterHref &&
+            safeDecodeHref(item.href) === safeDecodeHref(currentLocation.chapterHref)) ||
             (currentLocation?.chapterTitle && item.label === currentLocation.chapterTitle),
         );
         const progress = getChapterProgressForItem(item, toc, currentLocation, totalPages);
@@ -332,7 +343,7 @@ export function ReaderLeftPanel({
                 }}
                 className={`touch-target min-w-0 flex-1 rounded-[var(--radius-sm)] px-2.5 py-2 text-left transition-colors ${
                   isCurrent
-                    ? 'bg-bg-subtle font-semibold text-accent-text'
+                    ? 'bg-bg-subtle font-semibold text-accent-text ring-1 ring-inset ring-accent/40'
                     : depth === 0
                       ? 'text-sm text-text hover:bg-bg-subtle'
                       : 'text-xs text-text-muted hover:bg-bg-subtle hover:text-text'

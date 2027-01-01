@@ -7,7 +7,8 @@
 - **Fase 3 — Anotações, Desenho Livre e Exportação em Markdown:** ✅ **Concluída**
 - **Fase 4 — Backup, Restauração, Relocalização e Polimento Final:** ✅ **Concluída**
 - **v0.6.0 — Zoom unificado, Tela cheia, Imagens como HQ e Tabelas de leitura:** ✅ **Concluída** (SQLite v6, `versionCode: 6000`)
-- **Última atualização:** 2026-12-30
+- **v0.7.0 — Câmera 2D GPU, DnD touch em Tabelas, revisão EPUB, TOC em TXT e CBR/CB7:** ✅ **Concluída** (SQLite v6, `versionCode: 7000`)
+- **Última atualização:** 2026-12-31
 
 ---
 

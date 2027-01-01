@@ -321,11 +321,17 @@ async function renderPageToOffscreen(
   rawDpr: number,
   taskOut: { current: pdfjsLib.RenderTask | null },
   captureBlobUrl = false,
+  backingScaleMultiplier = 1,
 ): Promise<CachedPageBitmap | null> {
   const page = await doc.getPage(pageNumber);
   const cssVp = page.getViewport({ scale: cssScale });
-  const effectiveDpr = computeCappedDpr(cssVp.width, cssVp.height, rawDpr);
-  const renderVp = page.getViewport({ scale: cssScale * effectiveDpr });
+  const baseDpr = computeCappedDpr(cssVp.width, cssVp.height, rawDpr);
+  const maxBudgetPixels = isTouchDevice() ? 6_000_000 : 12_000_000;
+  const area = Math.max(1, cssVp.width * cssVp.height);
+  const maxBackingScale = Math.sqrt(maxBudgetPixels / area);
+  const desiredScale = baseDpr * Math.max(1, backingScaleMultiplier);
+  const effectiveScale = cssScale * Math.min(desiredScale, Math.max(baseDpr, maxBackingScale));
+  const renderVp = page.getViewport({ scale: effectiveScale });
   const off = document.createElement('canvas');
   off.width = Math.max(1, Math.floor(renderVp.width));
   off.height = Math.max(1, Math.floor(renderVp.height));
@@ -663,30 +669,42 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const ratio = (clientX - rect.left) / Math.max(rect.width, 1);
+      // Com zoom ativo, tocar nas laterais não vira página; apenas centro alterna HUD.
+      if (zoom > 1.02) {
+        if (ratio >= 0.25 && ratio <= 0.75) onCenterTap?.();
+        return;
+      }
       if (ratio < 0.25) onSideTap?.('left');
       else if (ratio > 0.75) onSideTap?.('right');
       else onCenterTap?.();
     },
-    [activeScrollRef, disableTapZones, onCenterTap, onSideTap],
+    [activeScrollRef, disableTapZones, zoom, onCenterTap, onSideTap],
   );
 
-  const { attachContainer, notifyRenderReady, shouldSuppressClick, gestureHandlers } =
-    useViewportZoomPan({
-      containerRef: activeScrollRef,
-      contentRef: activeContentRef,
-      zoom,
-      minZoom: 0.5,
-      maxZoom: 3.5,
-      doubleTapZoom: 2,
-      drawMode: disableTapZones,
-      paginatedMode: flowMode === 'paginated',
-      awaitRenderReady: flowMode === 'paginated',
-      onSingleTap: (x) => {
-        lastTouchHandledAtRef.current = performance.now();
-        handleTapAtClientX(x);
-      },
-      onZoomChange,
-    });
+  const {
+    attachContainer,
+    notifyRenderReady,
+    isZoomed,
+    isDragging,
+    shouldSuppressClick,
+    gestureHandlers,
+  } = useViewportZoomPan({
+    containerRef: activeScrollRef,
+    contentRef: activeContentRef,
+    zoom,
+    minZoom: 0.5,
+    maxZoom: 3.5,
+    doubleTapZoom: 2,
+    drawMode: disableTapZones,
+    paginatedMode: flowMode === 'paginated',
+    awaitRenderReady: flowMode === 'paginated',
+    gpuCameraMode: true,
+    onSingleTap: (x) => {
+      lastTouchHandledAtRef.current = performance.now();
+      handleTapAtClientX(x);
+    },
+    onZoomChange,
+  });
 
   useEffect(() => {
     onTextSelectedRef.current = onTextSelected;
@@ -810,10 +828,10 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
       if (fitMode === 'height') {
         // Padrão 100% = página inteira ajustada à tela sem corte nem rolagem!
         const baseScale = Math.min(availW / Math.max(baseWidth, 1), availH / Math.max(baseHeight, 1));
-        return Math.max(0.25, baseScale * zoom);
+        return Math.max(0.25, baseScale);
       }
       if (fitMode === 'original') {
-        return Math.max(0.25, zoom);
+        return 1;
       }
       const targetW = isPair
         ? availW
@@ -821,9 +839,9 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
             isTouchLandscape,
             fitWidthFull: fitMode === 'width',
           });
-      return Math.max(0.25, (targetW / Math.max(baseWidth, 1)) * zoom);
+      return Math.max(0.25, targetW / Math.max(baseWidth, 1));
     },
-    [fitMode, stageSize.width, stageSize.height, isTouchLandscape, zoom],
+    [fitMode, stageSize.width, stageSize.height, isTouchLandscape],
   );
 
   const goToPage = useCallback(
@@ -1067,11 +1085,10 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book.id]);
 
-  const isMobileStage = stageSize.width < 640;
   const targetContinuousWidth = useMemo(
     () =>
-      computePdfContinuousWidth(fitMode, stageSize, basePageWidthPt, defaultAspectRatio, zoom),
-    [fitMode, stageSize, basePageWidthPt, defaultAspectRatio, zoom],
+      computePdfContinuousWidth(fitMode, stageSize, basePageWidthPt, defaultAspectRatio, 1),
+    [fitMode, stageSize, basePageWidthPt, defaultAspectRatio],
   );
 
   // Commit-quando-pronto em modo paginado (Itens 2, 3, 4, 5 e 6):
@@ -1143,6 +1160,7 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
               rawDpr,
               taskSlot,
               pageTurnAnimation && !isPair,
+              Math.max(1, zoom),
             );
             if (cancelled || renderEpochRef.current !== epoch || !fresh) return;
             cacheRef.current.set(cacheKey, fresh);
@@ -1388,8 +1406,11 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
           onScroll={handleContinuousScroll}
           onClick={handleContainerClick}
           {...gestureHandlers}
-          style={{ touchAction: 'pan-x pan-y' }}
-          className="h-full w-full overflow-auto bg-bg"
+          style={{
+            touchAction: isZoomed || isDragging ? 'none' : 'pan-y',
+            cursor: isZoomed ? (isDragging ? 'grabbing' : 'grab') : undefined,
+          }}
+          className="h-full w-full overflow-x-hidden overflow-y-auto bg-bg"
         >
           <div ref={scrolledContentRef} className="flex min-w-full flex-col items-center gap-2 py-1">
             {Array.from({ length: numPages }).map((_, idx) => {
@@ -1421,7 +1442,8 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
   const activeSpreadIdx = findSpreadIndexForPage(spreads, displayedPages[0] ?? currentPage);
   const canPrev = activeSpreadIdx > 0;
   const canNext = activeSpreadIdx + 1 < spreads.length;
-  const allowSwipeTurn = !disableTapZones && zoom <= 1.02 && (fitMode !== 'original' || isMobileStage === false);
+  const allowSwipeTurn =
+    !disableTapZones && !isZoomed && zoom <= 1.02 && fitMode !== 'original';
 
   const renderMirrorCell = (bmp: CachedPageBitmap, align: 'left' | 'right') => (
     <div className={`flex h-full w-full items-center ${align === 'right' ? 'justify-end' : 'justify-start'}`}>
@@ -1461,8 +1483,11 @@ export const PdfEngine = forwardRef<ReaderHandle, PdfEngineProps>(function PdfEn
         ref={attachContainer}
         onClick={handleContainerClick}
         {...gestureHandlers}
-        style={{ touchAction: 'pan-x pan-y' }}
-        className="flex h-full w-full overflow-auto bg-bg"
+        style={{
+          touchAction: isZoomed || isDragging ? 'none' : 'pan-x pan-y',
+          cursor: isZoomed ? (isDragging ? 'grabbing' : 'grab') : undefined,
+        }}
+        className="flex h-full w-full overflow-hidden bg-bg"
       >
         <div
           ref={paginatedContentRef}
